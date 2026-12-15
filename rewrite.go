@@ -511,8 +511,11 @@ func (g *streamGuard) Flush() {
 
 func (g *streamGuard) writeError(w http.ResponseWriter) {
 	payload := g.body.Bytes()
-	var object map[string]json.RawMessage
-	if json.Unmarshal(payload, &object) != nil || object == nil {
+	var compact bytes.Buffer
+	// One SSE data field occupies one line, even when the upstream indents JSON.
+	if json.Compact(&compact, payload) == nil && compact.Bytes()[0] == '{' {
+		payload = compact.Bytes()
+	} else {
 		payload, _ = json.Marshal(map[string]any{
 			"error": map[string]any{
 				"code": "upstream_error", "type": "upstream_error",
