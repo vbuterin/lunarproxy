@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -114,9 +115,31 @@ func isChinese(language string) bool {
 	return false
 }
 
+// errRewriterTruncated reports that the rewriter model stopped at its output
+// limit (finish_reason "length") instead of finishing. What it returned is a
+// prefix of the answer: used as a rewrite, it would send the target model the
+// start of the user's prompt and silently drop the rest.
+var errRewriterTruncated = errors.New("the rewriter stopped at its output limit before finishing")
+
+// callModel asks the rewriter model for one complete answer. A reply cut off
+// at the output limit is an error, never a result.
 func (rp *rewriterProxy) callModel(ctx context.Context, model, apiKey, system, user string, maxTokens int) (string, error) {
+	content, truncated, err := rp.callModelRaw(ctx, model, apiKey, system, user, maxTokens)
+	if err != nil {
+		return "", err
+	}
+	if truncated {
+		return "", errRewriterTruncated
+	}
+	return content, nil
+}
+
+// callModelRaw is callModel without the completeness check: truncated reports
+// whether the model stopped at its output limit. Only a caller that validates
+// the answer some other way may accept a truncated one.
+func (rp *rewriterProxy) callModelRaw(ctx context.Context, model, apiKey, system, user string, maxTokens int) (content string, truncated bool, err error) {
 	if model == "" {
-		return "", fmt.Errorf("rewriter model is empty")
+		return "", false, fmt.Errorf("rewriter model is empty")
 	}
 	payload := map[string]any{
 		"model":       model,
@@ -134,7 +157,7 @@ func (rp *rewriterProxy) callModel(ctx context.Context, model, apiKey, system, u
 	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rp.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if apiKey != "" {
@@ -143,19 +166,20 @@ func (rp *rewriterProxy) callModel(ctx context.Context, model, apiKey, system, u
 	rewriteCalls.Add(1)
 	resp, err := rp.client.Do(req)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("rewriter HTTP %d", resp.StatusCode)
+		return "", false, fmt.Errorf("rewriter HTTP %d", resp.StatusCode)
 	}
 	var result struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content          string          `json:"content"`
 				ReasoningContent string          `json:"reasoning_content"`
 				Refusal          string          `json:"refusal"`
@@ -164,14 +188,14 @@ func (rp *rewriterProxy) callModel(ctx context.Context, model, apiKey, system, u
 		} `json:"choices"`
 	}
 	if json.Unmarshal(raw, &result) != nil || len(result.Choices) != 1 {
-		return "", fmt.Errorf("invalid rewriter response")
+		return "", false, fmt.Errorf("invalid rewriter response")
 	}
 	choice := result.Choices[0]
 	if choice.Message.Refusal != "" ||
 		(len(choice.Message.ToolCalls) != 0 && string(choice.Message.ToolCalls) != "null" && string(choice.Message.ToolCalls) != "[]") {
-		return "", fmt.Errorf("rewriter refused")
+		return "", false, fmt.Errorf("rewriter refused")
 	}
-	content := strings.TrimSpace(choice.Message.Content)
+	content = strings.TrimSpace(choice.Message.Content)
 	if content == "" {
 		// Some local reasoning models put the answer in reasoning_content
 		// when max_tokens is tight. It is still a valid answer source for
@@ -179,9 +203,9 @@ func (rp *rewriterProxy) callModel(ctx context.Context, model, apiKey, system, u
 		content = strings.TrimSpace(choice.Message.ReasoningContent)
 	}
 	if content == "" {
-		return "", fmt.Errorf("rewriter returned no content")
+		return "", false, fmt.Errorf("rewriter returned no content")
 	}
-	return content, nil
+	return content, choice.FinishReason == "length", nil
 }
 
 func (rp *rewriterProxy) detectLanguage(ctx context.Context, model, apiKey, text string) (string, error) {
@@ -193,7 +217,10 @@ func (rp *rewriterProxy) detectLanguage(ctx context.Context, model, apiKey, text
 		if attempt > 0 {
 			system = retrySystem
 		}
-		answer, err := rp.callModel(ctx, model, apiKey, system, user, 64)
+		// A truncated reply is acceptable here and only here: the answer is
+		// checked against a closed list of language names, and a reasoning
+		// model can spend its 64 tokens before it stops.
+		answer, _, err := rp.callModelRaw(ctx, model, apiKey, system, user, 64)
 		if err != nil {
 			return "", err
 		}
@@ -213,6 +240,11 @@ func (rp *rewriterProxy) translate(ctx context.Context, model, apiKey, text, tar
 		out, err := rp.callModel(ctx, model, apiKey, system, "<source>\n"+text+"\n</source>", 4096)
 		if err == nil && strings.TrimSpace(out) != "" {
 			return strings.TrimSpace(out), nil
+		}
+		if errors.Is(err, errRewriterTruncated) {
+			// Deterministic at temperature 0: a second attempt would stop at
+			// the same place.
+			return "", err
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -314,6 +346,9 @@ Extract only what the text explicitly says. Do not infer, elaborate, or add ques
 		out, err := rp.callModel(ctx, model, apiKey, generateSystem, string(formJSON), 4096)
 		if err == nil && strings.TrimSpace(out) != "" {
 			return strings.TrimSpace(out), nil
+		}
+		if errors.Is(err, errRewriterTruncated) {
+			return "", err
 		}
 	}
 	return "", fmt.Errorf("semantic generation failed")

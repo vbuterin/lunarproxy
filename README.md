@@ -262,7 +262,11 @@ Received response: [342 chars]
   forwards the response with framing and hop-by-hop headers stripped. The
   `Rewrote:` preview unwraps the rewriter's `{"texts":[…]}` response
   contract. Rewrite-call failures are reported (`Rewrite call failed: …`)
-  and the error passed through.
+  and the error passed through. A rewriter reply cut off at its output limit
+  (`finish_reason: "length"`) is a failure too — it is only the beginning of
+  the rewrite — so the request is refused with `Rewrite failed: the prompt is
+  too long for the rewriter's output limit` and nothing is sent to the
+  target model.
 - Models reads are reported too (`Models request: served from cache (age …)`
   or a cold fetch), so a client retry that turns out to be a model-list
   fetch is visible.

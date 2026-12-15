@@ -562,6 +562,9 @@ func rewriteErrorSummary(err error) string {
 	if errors.Is(err, errRewriteTooLarge) {
 		return "request body is too large"
 	}
+	if errors.Is(err, errRewriterTruncated) {
+		return "the prompt is too long for the rewriter's output limit; it was not sent to the target model"
+	}
 	return "rewriter call failed"
 }
 

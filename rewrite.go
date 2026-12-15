@@ -394,6 +394,8 @@ func writeRewriteError(w http.ResponseWriter, err error) {
 		status = http.StatusRequestTimeout
 		code = "request_cancelled"
 		message = "The request was canceled or timed out while waiting for the rewriter."
+	} else if errors.Is(err, errRewriterTruncated) {
+		message = "The prompt is too long for the rewriter model's output limit, so it could not be rewritten in full. It was not sent to the target model."
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
