@@ -29,9 +29,10 @@ type apiBackend struct {
 	healthAddr  string
 }
 
-func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, rewriter requestRewriter) (func(), error) {
+// newUpstreamProxy builds the reverse proxy that carries /v1 to the backend.
+func newUpstreamProxy(backend apiBackend) *httputil.ReverseProxy {
 	target := backend.target
-	rp := &httputil.ReverseProxy{
+	return &httputil.ReverseProxy{
 		Transport: backend.transport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
@@ -39,6 +40,15 @@ func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, 
 			// listen address (its local-connection check); direct endpoints
 			// get their own host.
 			pr.Out.Host = target.Host
+			// Content coding is the transport's business, not the client's.
+			// With the client's Accept-Encoding forwarded, an upstream that
+			// honours it sends a compressed body straight through this
+			// process: the response meter cannot read it, the rewrite
+			// annotation cannot be added, and an SSE keep-alive comment
+			// written into the middle of a gzip stream corrupts it for the
+			// client. Without the header the transport negotiates gzip on its
+			// own and hands back decoded bytes.
+			pr.Out.Header.Del("Accept-Encoding")
 			if backend.upstreamKey != "" {
 				pr.Out.Header.Set("Authorization", "Bearer "+backend.upstreamKey)
 			}
@@ -48,6 +58,10 @@ func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, 
 			upstreamError(w, backend.name, perr.Error())
 		},
 	}
+}
+
+func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, rewriter requestRewriter) (func(), error) {
+	rp := newUpstreamProxy(backend)
 	mux := http.NewServeMux()
 	// /v1/models is served stale-while-revalidate from the caller's cache:
 	// the daemon's own list fetch runs through the transport tunnel and can
