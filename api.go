@@ -139,10 +139,12 @@ var activePosts int32
 
 func modelRefreshAllowed() bool { return atomic.LoadInt32(&activePosts) == 0 }
 
-// modelsCachePath is where the persisted /v1/models snapshot lives: next to
-// lunarproxy's config file.
-func modelsCachePath() string {
-	return filepath.Join(filepath.Dir(defaultConfigPath()), "models-cache.json")
+// modelsCachePath is where the persisted /v1/models snapshot for one upstream
+// lives: next to lunarproxy's config file, named after a digest of the
+// upstream. A snapshot is only ever read back for the upstream it came from,
+// so switching endpoint or zkapi network never serves the other one's list.
+func modelsCachePath(upstream string) string {
+	return filepath.Join(filepath.Dir(defaultConfigPath()), modelsSnapshotName(upstream))
 }
 
 // modelCache serves /v1/models stale-while-revalidate: clients get the last

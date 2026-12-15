@@ -186,7 +186,9 @@ on serve), and embedded Arti's state/cache (`~/.local/state/shadenet/arti`,
 - `GET /v1/models` → served stale-while-revalidate from a cache warmed at
   startup (the daemon's own list fetch runs through the transport tunnel and
   can take tens of seconds). The last good list is persisted next to the
-  config (`models-cache.json`), so even a fresh restart serves it at once
+  config (`models-cache-<digest>.json`, one per upstream, so a changed
+  endpoint or zkapi network never serves the other's list), so even a fresh
+  restart serves it at once
   while the daemon warms up; a stale list is served rather than failing
   during daemon restarts; the cache refreshes in the background every 10
   minutes; a cold miss passes the daemon's own non-200 status and body

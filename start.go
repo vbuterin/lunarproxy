@@ -223,7 +223,7 @@ func cmdStart(args []string) error {
 		}
 		mc = &modelCache{
 			zkURL:        directBaseURL(cfg.DirectAPIURL),
-			path:         modelsCachePath(),
+			path:         modelsCachePath("direct " + directBaseURL(cfg.DirectAPIURL)),
 			client:       &http.Client{Transport: transport},
 			apiKey:       cfg.DirectAPIKey,
 			upstreamName: "direct API endpoint",
@@ -243,7 +243,9 @@ func cmdStart(args []string) error {
 			stopAll(zkChild, transportChild)
 			return err
 		}
-		mc = &modelCache{zkURL: "http://" + zkAddr, path: modelsCachePath(), upstreamName: "zkapi daemon"}
+		// The daemon's address is the same for every zkapi network; the
+		// catalog is not.
+		mc = &modelCache{zkURL: "http://" + zkAddr, path: modelsCachePath("zkapi " + cfg.ZKAPIMode + " " + zkAddr), upstreamName: "zkapi daemon"}
 		backend = apiBackend{target: target, name: "zkapi daemon", healthAddr: zkAddr}
 	}
 	mc.loadPersisted()
