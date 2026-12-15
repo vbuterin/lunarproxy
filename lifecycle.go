@@ -436,7 +436,7 @@ func toolCallText(raw json.RawMessage) (int, bool) {
 }
 
 func functionCallText(raw json.RawMessage) (int, bool) {
-	if len(raw) == 0 {
+	if len(raw) == 0 || string(raw) == "null" {
 		return 0, false
 	}
 	var call struct {
