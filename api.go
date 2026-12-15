@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -365,12 +368,17 @@ func (mc *modelCache) loadPersisted() {
 	mc.mu.Unlock()
 }
 
+// withAuth requires the configured Bearer key. Anything else — a missing
+// header, another scheme, a header shorter than the scheme prefix — is a 401.
+// Digests are compared in constant time, so neither the key's length nor its
+// content can be recovered from response timing.
 func withAuth(next http.Handler, apiKey string) http.Handler {
+	want := sha256.Sum256([]byte(apiKey))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if apiKey != "" {
-			token := r.Header.Get("Authorization")
-			const prefix = "Bearer "
-			if token == "" || token[:len(prefix)] != prefix || token[len(prefix):] != apiKey {
+			token, isBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			got := sha256.Sum256([]byte(token))
+			if !isBearer || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid or missing API key"})
