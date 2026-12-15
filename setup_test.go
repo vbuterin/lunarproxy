@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"os"
 	"path/filepath"
 	"testing"
@@ -88,5 +89,26 @@ func TestSetRewriterMode(t *testing.T) {
 	setRewriterMode(cfg, "s")
 	if cfg.RewriterStrategy != strategySimple {
 		t.Fatalf("simple strategy = %q, want %q", cfg.RewriterStrategy, strategySimple)
+	}
+}
+
+func TestReadSecretFromPipe(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := w.WriteString("fixture\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	oldStdin, oldInput := os.Stdin, setupInput
+	os.Stdin, setupInput = r, bufio.NewReader(r)
+	defer func() { os.Stdin, setupInput = oldStdin, oldInput }()
+	if stdinIsTTY() {
+		t.Fatal("pipe detected as a terminal")
+	}
+	if got := readSecret(); got != "fixture" {
+		t.Errorf("readSecret() = %q", got)
 	}
 }

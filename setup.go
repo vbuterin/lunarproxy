@@ -24,27 +24,28 @@ func readLine() string {
 	return strings.TrimSpace(line)
 }
 
+func stdinTermios(request uintptr, state *syscall.Termios) syscall.Errno {
+	_, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), request,
+		uintptr(unsafe.Pointer(state)), 0, 0, 0)
+	return errno
+}
+
 // readSecret reads a line with terminal echo disabled when possible.
 func readSecret() string {
 	if !stdinIsTTY() {
 		return readLine()
 	}
 	var old syscall.Termios
-	_, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), syscall.TCGETS,
-		uintptr(unsafe.Pointer(&old)), 0, 0, 0)
-	if errno != 0 {
+	if stdinTermios(getTermios, &old) != 0 {
 		return readLine()
 	}
 	hidden := old
 	hidden.Lflag &^= syscall.ECHO | syscall.ECHONL
-	_, _, errno = syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), syscall.TCSETS,
-		uintptr(unsafe.Pointer(&hidden)), 0, 0, 0)
-	if errno != 0 {
+	if stdinTermios(setTermios, &hidden) != 0 {
 		return readLine()
 	}
 	defer func() {
-		_, _, _ = syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), syscall.TCSETS,
-			uintptr(unsafe.Pointer(&old)), 0, 0, 0)
+		stdinTermios(setTermios, &old)
 		fmt.Println()
 	}()
 	return readLine()
