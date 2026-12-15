@@ -292,8 +292,10 @@ Extract only what the text explicitly says. Do not infer, elaborate, or add ques
 		raw = strings.TrimPrefix(raw, "```")
 		raw = strings.TrimSuffix(raw, "```")
 		raw = strings.TrimSpace(raw)
-		if json.Unmarshal([]byte(raw), &form) == nil {
-			if language, ok := normalizeLanguage(form.Language); ok {
+		var candidate semanticForm
+		if json.Unmarshal([]byte(raw), &candidate) == nil {
+			if language, ok := normalizeLanguage(candidate.Language); ok {
+				form = candidate
 				form.Language = language
 				form.LengthWords = len(strings.Fields(text))
 				switch form.Kind {
