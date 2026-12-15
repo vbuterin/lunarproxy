@@ -56,3 +56,17 @@ func TestTransientStartupFailure(t *testing.T) {
 		t.Fatal("nil error was transient")
 	}
 }
+
+func TestRestartBudgetCountsLaunchFailures(t *testing.T) {
+	var st supervisedState
+	now := time.Now()
+	for i, seconds := range []int{1, 2, 4, 8, 16, 30, 30, 30} {
+		if !st.scheduleRestart(now) || st.restarts != i+1 || st.nextRestart.Sub(now) != time.Duration(seconds)*time.Second {
+			t.Fatalf("attempt %d scheduled at %v, restarts %d", i+1, st.nextRestart.Sub(now), st.restarts)
+		}
+		now = st.nextRestart
+	}
+	if st.scheduleRestart(now) {
+		t.Fatal("scheduled a ninth attempt")
+	}
+}

@@ -296,13 +296,12 @@ func cmdStart(args []string) error {
 					if time.Since(st.lastStart) > 5*time.Minute {
 						st.restarts = 0
 					}
-					if st.restarts >= 8 {
+					now := time.Now()
+					if !st.scheduleRestart(now) {
 						stopAll(z.child, s.child)
 						return fmt.Errorf("%s exited repeatedly; stopping (rerun lunarproxy start)%s", st.name, tailNote(tail))
 					}
-					st.restarts++
-					delay := restartDelay(st.restarts)
-					st.nextRestart = time.Now().Add(delay)
+					delay := st.nextRestart.Sub(now)
 					fmt.Printf("lunarproxy: %s exited (%v); restarting in %s (%d/8)%s\n", st.name, exitErr, delay, st.restarts, tailNote(tail))
 				default:
 				}
@@ -323,7 +322,10 @@ func cmdStart(args []string) error {
 					next, err = startChildWithPIDFile("shadenet", s.lastArgs, env, "", pidfile)
 				}
 				if err != nil {
-					st.nextRestart = time.Now().Add(restartDelay(st.restarts))
+					if !st.scheduleRestart(time.Now()) {
+						stopAll(z.child, s.child)
+						return fmt.Errorf("%s restart failed after %d attempts; stopping: %w", st.name, st.restarts, err)
+					}
 					fmt.Printf("lunarproxy: %s restart failed: %v\n", st.name, err)
 					continue
 				}
@@ -342,6 +344,16 @@ type supervisedState struct {
 	lastStart   time.Time
 	nextRestart time.Time
 	lastArgs    []string
+}
+
+// scheduleRestart reserves the next attempt after either a crash or a failed launch.
+func (st *supervisedState) scheduleRestart(now time.Time) bool {
+	if st.restarts >= 8 {
+		return false
+	}
+	st.restarts++
+	st.nextRestart = now.Add(restartDelay(st.restarts))
+	return true
 }
 
 func restartDelay(attempt int) time.Duration {
