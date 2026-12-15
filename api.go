@@ -53,7 +53,10 @@ func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, 
 	// the daemon's own list fetch runs through the transport tunnel and can
 	// take tens of seconds — too slow, and too fragile, to sit in front of a
 	// client's first call. Everything else under /v1 is proxied.
-	mux.Handle("/v1/models", withAuth(mc.handler(rp), apiKey))
+	// Model-list reads come from the cache; anything else on /v1/models goes
+	// through the same lifecycle (and rewriter guard) as the rest of /v1.
+	lifecycle := requestLifecycle(rp, rewriter, stdoutSink(), mc)
+	mux.Handle("/v1/models", withAuth(mc.handler(lifecycle), apiKey))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		state := map[string]any{
@@ -73,7 +76,7 @@ func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, 
 		}
 		_ = json.NewEncoder(w).Encode(state)
 	})
-	mux.Handle("/v1/", withAuth(requestLifecycle(rp, rewriter, stdoutSink(), mc), apiKey))
+	mux.Handle("/v1/", withAuth(lifecycle, apiKey))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)

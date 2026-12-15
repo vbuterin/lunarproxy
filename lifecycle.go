@@ -577,6 +577,21 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 		models = background[0]
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Local test/control headers: skip rewriting entirely, choose a
+		// strategy for this request, or return the rewritten request without
+		// calling the target. They are stripped before proxying.
+		hasRewriter := rw != nil && r.Header.Get("X-Lunarproxy-No-Rewrite") != "1"
+		// The rewriter only understands chat-completions messages. Any other
+		// request with a body (Responses API input, legacy completions
+		// prompt, delegation task, ...) would reach the upstream with the
+		// user's original wording and system prompt, so refuse it instead.
+		if hasRewriter && !rewritableRequest(r) {
+			sink.Line(fmt.Sprintf("Rewrite refused: %s %s cannot be rewritten; it was not sent", r.Method, r.URL.Path))
+			writeRewriteRefused(w, "rewrite_unsupported_endpoint",
+				"The prompt rewriter only supports POST /v1/chat/completions. "+
+					r.Method+" "+r.URL.Path+" was not sent, because it would bypass the rewriter.")
+			return
+		}
 		if r.Method != http.MethodPost {
 			next.ServeHTTP(w, r)
 			return
@@ -586,10 +601,6 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 		if models != nil {
 			models.cancelBackground()
 		}
-		// Local test/control headers: skip rewriting entirely, choose a
-		// strategy for this request, or return the rewritten request without
-		// calling the target. They are stripped before proxying.
-		hasRewriter := rw != nil && r.Header.Get("X-Lunarproxy-No-Rewrite") != "1"
 		if !hasRewriter && r.ContentLength > maxTeeBody {
 			next.ServeHTTP(w, r)
 			return
@@ -615,6 +626,15 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 			return
 		}
 		rewrite := hasRewriter && hasMessages(body)
+		// A body whose messages cannot be parsed (a compressed body, trailing
+		// data, a prompt field instead of messages) would otherwise pass
+		// through unrewritten. An empty body carries no text and passes.
+		if hasRewriter && !rewrite && len(body) > 0 {
+			sink.Line("Rewrite refused: the request has no readable messages; it was not sent")
+			writeRewriteRefused(w, "rewrite_no_messages",
+				"The prompt rewriter needs an uncompressed JSON body with a non-empty messages array. The request was not sent.")
+			return
+		}
 		destination := "remote model"
 		if rewrite {
 			destination = "rewrite"

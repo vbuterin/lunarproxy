@@ -402,6 +402,26 @@ func writeRewriteError(w http.ResponseWriter, err error) {
 	})
 }
 
+// rewritableRequest reports whether a request may pass while a rewriter is
+// configured: a chat-completions POST, which the rewriter handles, or a
+// request without a body, which carries no prompt text.
+func rewritableRequest(r *http.Request) bool {
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions" {
+		return true
+	}
+	return r.Body == nil || r.Body == http.NoBody
+}
+
+// writeRewriteRefused refuses a request the rewriter cannot process. It is a
+// 4xx so clients do not retry it.
+func writeRewriteRefused(w http.ResponseWriter, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]any{"message": message, "type": code, "code": code, "param": nil},
+	})
+}
+
 func annotateRewriteJSON(body []byte, notice *rewriter.Notice) ([]byte, error) {
 	var object map[string]json.RawMessage
 	if json.Unmarshal(body, &object) != nil || object == nil {
