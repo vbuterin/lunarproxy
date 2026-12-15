@@ -1034,9 +1034,7 @@ func (rp *rewriterProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respBody := buildRewriterResponse(rewritten)
 		header := make(http.Header)
 		header.Set("Content-Type", "application/json")
-		rp.cache.put(key, cachedRewrite{status: http.StatusOK, header: header.Clone(), body: append([]byte(nil), respBody...)})
-		rp.logRewrite(http.StatusOK, respBody, false)
-		rp.writeResponse(w, http.StatusOK, header, respBody)
+		rp.finishRewrite(w, key, body, http.StatusOK, header, respBody)
 		return
 	}
 	rewriteCalls.Add(1)
@@ -1062,16 +1060,19 @@ func (rp *rewriterProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rewriter proxy: read response: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	if resp.StatusCode/100 == 2 {
-		if !validRewriterResponse(respBody) {
-			rp.say("Rewrite call failed: invalid response")
-			rp.writeResponse(w, resp.StatusCode, resp.Header, respBody)
-			return
-		}
-		rp.cache.put(key, cachedRewrite{status: resp.StatusCode, header: resp.Header.Clone(), body: append([]byte(nil), respBody...)})
+	rp.finishRewrite(w, key, body, resp.StatusCode, resp.Header, respBody)
+}
+
+func (rp *rewriterProxy) finishRewrite(w http.ResponseWriter, key [32]byte, request []byte, status int, header http.Header, body []byte) {
+	if status == http.StatusOK && validRewriterResponse(request, body) {
+		rp.cache.put(key, cachedRewrite{status: status, header: header.Clone(), body: body})
+	} else if status/100 == 2 {
+		rp.say("Rewrite call failed: invalid response")
+		rp.writeResponse(w, status, header, body)
+		return
 	}
-	rp.logRewrite(resp.StatusCode, respBody, false)
-	rp.writeResponse(w, resp.StatusCode, resp.Header, respBody)
+	rp.logRewrite(status, body, false)
+	rp.writeResponse(w, status, header, body)
 }
 
 func (rp *rewriterProxy) cacheKey(body []byte) [32]byte {
@@ -1086,7 +1087,13 @@ func (rp *rewriterProxy) cacheKey(body []byte) [32]byte {
 
 // validRewriterResponse reports whether body satisfies the rewriter
 // contract. Only these responses are safe to cache and replay.
-func validRewriterResponse(body []byte) bool {
+func validRewriterResponse(request, body []byte) bool {
+	// Match the pinned transcript decoder's limits before retaining a reply.
+	const maxResponse = 1 << 20
+	const maxText = 128 << 10
+	if len(body) > maxResponse {
+		return false
+	}
 	var result struct {
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
@@ -1113,7 +1120,19 @@ func validRewriterResponse(body []byte) bool {
 	if decoder.Decode(&output) != nil || decoder.Decode(new(any)) != io.EOF || len(output.Texts) == 0 {
 		return false
 	}
-	return true
+	if _, inputs, err := extractRequestTexts(request); err == nil && len(inputs) != len(output.Texts) {
+		return false
+	}
+	size := 0
+	for _, text := range output.Texts {
+		size += len(text)
+		if strings.TrimSpace(text) == "" || strings.IndexFunc(text, func(r rune) bool {
+			return r < 32 && r != '\n' && r != '\t' || r == 127
+		}) >= 0 {
+			return false
+		}
+	}
+	return size <= maxText
 }
 
 func (rp *rewriterProxy) logRewrite(status int, body []byte, cached bool) {
