@@ -66,6 +66,11 @@ var console = struct {
 	tty  bool
 	live bool
 	text string
+	// printed is the live value last written out on redirected output, where
+	// the updates in between are not. Done compares against it: comparing
+	// against text, which every update overwrites, would always find the
+	// final value already "shown" and drop it.
+	printed string
 }{tty: stdoutIsTerminal()}
 
 func stdoutIsTerminal() bool {
@@ -79,8 +84,11 @@ func say(line string) {
 	console.Lock()
 	defer console.Unlock()
 	if console.live {
-		fmt.Fprintln(os.Stdout)
-		console.live, console.text = false, ""
+		if console.tty {
+			// End the in-place line; redirected output has already ended it.
+			fmt.Fprintln(os.Stdout)
+		}
+		console.live, console.text, console.printed = false, "", ""
 	}
 	fmt.Fprintln(os.Stdout, line)
 }
@@ -95,7 +103,7 @@ func liveLine(line string) {
 	}
 	if !console.live {
 		fmt.Fprintln(os.Stdout, line)
-		console.live = true
+		console.live, console.printed = true, line
 	}
 	console.text = line
 }
@@ -105,10 +113,10 @@ func doneLine(line string) {
 	defer console.Unlock()
 	if console.tty {
 		fmt.Fprintf(os.Stdout, "\r\033[K%s\n", line)
-	} else if console.text != line {
+	} else if console.printed != line {
 		fmt.Fprintln(os.Stdout, line)
 	}
-	console.live, console.text = false, ""
+	console.live, console.text, console.printed = false, "", ""
 }
 
 // stdoutSink is the sink used by the real API handler.
