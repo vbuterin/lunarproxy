@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -184,12 +185,15 @@ func (mc *modelCache) handler(fallback http.Handler) http.Handler {
 			// real answer — a non-200 passes through verbatim (the daemon's
 			// own error body beats a rewritten one), a 200 is cached.
 			say("Models request: cache cold; fetching the list from the daemon")
-			f, err := mc.fetch(r.Context())
+			f, err := mc.fetch(r.Context(), w)
 			if err != nil {
 				if verbose {
 					fmt.Println("lunarproxy: /v1/models cold fetch failed:", err)
 				}
 				upstreamError(w, mc.upstreamName, err.Error())
+				return
+			}
+			if f.streamed {
 				return
 			}
 			if f.status != http.StatusOK {
@@ -258,7 +262,7 @@ func (mc *modelCache) kick() {
 			time.AfterFunc(modelColdRetry, mc.kick)
 			return
 		}
-		f, err := mc.fetch(ctx)
+		f, err := mc.fetch(ctx, nil)
 		mc.cancelMu.Lock()
 		mc.cancelFetch = nil
 		mc.cancelMu.Unlock()
@@ -295,13 +299,14 @@ func (mc *modelCache) kick() {
 // modelsFetch is one answer from the daemon: a non-200 is an answer, not an
 // error — the cold path passes its status and body through verbatim.
 type modelsFetch struct {
-	status int
-	ctype  string
-	body   []byte
+	streamed bool // oversized cold response was forwarded directly
+	status   int
+	ctype    string
+	body     []byte
 }
 
 // fetch reads the daemon's model list, bounded by ctx and modelFetchTimeout.
-func (mc *modelCache) fetch(ctx context.Context) (modelsFetch, error) {
+func (mc *modelCache) fetch(ctx context.Context, coldWriter http.ResponseWriter) (modelsFetch, error) {
 	ctx, cancel := context.WithTimeout(ctx, modelFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mc.zkURL+"/v1/models", nil)
@@ -320,13 +325,25 @@ func (mc *modelCache) fetch(ctx context.Context) (modelsFetch, error) {
 		return modelsFetch{}, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, modelMaxBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, modelMaxBytes+1))
 	if err != nil {
 		return modelsFetch{}, err
 	}
 	ctype := resp.Header.Get("Content-Type")
 	if ctype == "" {
 		ctype = "application/json"
+	}
+	if len(body) > modelMaxBytes {
+		if coldWriter == nil {
+			return modelsFetch{}, fmt.Errorf("model list exceeds the %d-byte cache limit", modelMaxBytes)
+		}
+		coldWriter.Header().Set("Content-Type", ctype)
+		coldWriter.WriteHeader(resp.StatusCode)
+		if _, err := io.Copy(coldWriter, io.MultiReader(bytes.NewReader(body), resp.Body)); err != nil {
+			// Headers are committed. Abort the incomplete response.
+			panic(http.ErrAbortHandler)
+		}
+		return modelsFetch{streamed: true}, nil
 	}
 	return modelsFetch{status: resp.StatusCode, ctype: ctype, body: body}, nil
 }
