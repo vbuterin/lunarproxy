@@ -4,11 +4,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
 
+// linuxOnly skips tests of process identity, which lunarproxy reads from
+// /proc. Elsewhere processIdentity and processArgs report nothing, stale
+// pidfiles are dropped without signaling, and orphans are not reaped by
+// command line.
+func linuxOnly(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("process identity is read from /proc, which only Linux has")
+	}
+}
+
 func TestChildPIDFileReapsOrphan(t *testing.T) {
+	linuxOnly(t)
 	t.Setenv("LUNARPROXY_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
@@ -62,6 +75,7 @@ func waitArgs(t *testing.T, pid int) {
 }
 
 func TestReapMatchingProcesses(t *testing.T) {
+	linuxOnly(t)
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Skip("sleep not available")
@@ -80,6 +94,7 @@ func TestReapMatchingProcesses(t *testing.T) {
 }
 
 func TestReapMatchingLeavesOtherArgs(t *testing.T) {
+	linuxOnly(t)
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Skip("sleep not available")
