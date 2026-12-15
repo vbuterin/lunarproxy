@@ -1000,3 +1000,47 @@ func TestResponseMeterSkipsDaemonErrorStatus(t *testing.T) {
 		t.Fatalf("upstream error = %v, %d", failed, code)
 	}
 }
+
+func TestTranscriptRetriesRejectedRewrite(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		texts  []string
+	}{
+		{"short list", 200, []string{"one"}},
+		{"blank part", 200, []string{"one", " "}},
+		{"control character", 200, []string{"one", "\u0000"}},
+		{"unexpected status", 201, []string{"one", "two"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					w.WriteHeader(tc.status)
+					w.Write(buildRewriterResponse(tc.texts))
+					return
+				}
+				w.Write(buildRewriterResponse([]string{"one", "two"}))
+			}))
+			defer model.Close()
+			state, err := newRewriterState(&Config{RewriterURL: model.URL, RewriterModel: "fixture", RewriterStrategy: strategySimple}, func(string) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer state.Close()
+			body := []byte(`{"messages":[{"role":"assistant","content":"history"},{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}]}`)
+			if _, _, err := state.Rewrite(context.Background(), body); err == nil {
+				t.Fatal("invalid first reply was accepted")
+			}
+			for i := 0; i < 2; i++ {
+				_, notice, err := state.Rewrite(context.Background(), body)
+				if err != nil || notice == nil || strings.Join(notice.Texts, ",") != "one,two" {
+					t.Fatalf("retry %d failed after %d model calls: notice=%v, err=%v", i+1, calls.Load(), notice, err)
+				}
+			}
+			if calls.Load() != 2 {
+				t.Errorf("model calls = %d, want 2", calls.Load())
+			}
+		})
+	}
+}
