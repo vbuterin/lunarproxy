@@ -2,8 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestSanitizeSystemMessages(t *testing.T) {
@@ -95,5 +101,56 @@ func TestCanonicalHarnessPromptProfiles(t *testing.T) {
 				t.Fatalf("profile = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCancelQueuedTranscript(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		w.Write(buildRewriterResponse([]string{"first"}))
+	}))
+	defer model.Close()
+	state, err := newRewriterState(&Config{RewriterURL: model.URL, RewriterModel: "fixture", RewriterStrategy: strategySimple}, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	body := []byte(`{"messages":[{"role":"assistant","content":"history"},{"role":"user","content":"a"}]}`)
+	run := func(ctx context.Context) <-chan error {
+		result := make(chan error, 1)
+		go func() {
+			_, _, err := state.Rewrite(ctx, body)
+			result <- err
+		}()
+		return result
+	}
+	first := run(context.Background())
+	defer func() {
+		close(release)
+		if err := <-first; err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first rewrite did not reach the model")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	second := run(ctx)
+	cancel()
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("queued rewrite returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("canceled rewrite is still waiting for the first model call")
 	}
 }

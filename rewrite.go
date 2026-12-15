@@ -35,7 +35,7 @@ type rewriterState struct {
 
 	mu          sync.Mutex
 	forwarders  map[string]*rewriterProxy
-	locks       map[string]*sync.Mutex
+	locks       map[string]chan struct{}
 	transcripts map[string]*rewriter.Transcript
 }
 
@@ -66,7 +66,7 @@ func newRewriterState(cfg *Config, log ...func(string)) (requestRewriter, error)
 		return nil, errors.New("rewriter strategy must be simple, chain, or semantic")
 	}
 	forwarders := make(map[string]*rewriterProxy, 3)
-	locks := make(map[string]*sync.Mutex, 3)
+	locks := make(map[string]chan struct{}, 3)
 	transcripts := make(map[string]*rewriter.Transcript, 3)
 	for _, strategy := range []string{strategySimple, strategyChain, strategySemantic, strategyChainStyleA, strategyChainStyleB, strategyChainDouble} {
 		forwarder, err := newRewriterProxy(cfg.RewriterURL, logf, strategy)
@@ -77,7 +77,7 @@ func newRewriterState(cfg *Config, log ...func(string)) (requestRewriter, error)
 			return nil, err
 		}
 		forwarders[strategy] = forwarder
-		locks[strategy] = &sync.Mutex{}
+		locks[strategy] = make(chan struct{}, 1)
 		transcripts[strategy] = &rewriter.Transcript{}
 	}
 	rc := rewriter.Config{
@@ -185,8 +185,12 @@ func (s *rewriterState) Rewrite(ctx context.Context, body []byte) ([]byte, *rewr
 		return rewritten, notice, err
 	}
 	lock := s.locks[strategy]
-	lock.Lock()
-	defer lock.Unlock()
+	select {
+	case lock <- struct{}{}:
+		defer func() { <-lock }()
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
 	calls := rewriteCalls.Load()
 	rewritten, notice, err := s.transcripts[strategy].Rewrite(ctx, body, s.configFor(strategy))
 	if err != nil {
