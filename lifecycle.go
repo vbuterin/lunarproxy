@@ -879,7 +879,8 @@ func (w *firstWriteWriter) injectKeepAlive() (ok bool) {
 	if w.finished || !w.headersSent || !w.sse || time.Since(w.last) < sseKeepAliveAfter {
 		return true
 	}
-	if w.frame.inLine || w.frame.inEvent || w.frame.afterCR {
+	// CR alone ends a line. After a blank CR, a later LF just adds an empty line.
+	if w.frame.inLine || w.frame.inEvent {
 		return true
 	}
 	defer func() {

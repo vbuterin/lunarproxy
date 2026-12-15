@@ -694,16 +694,17 @@ func TestKeepAlivePreservesSplitEvent(t *testing.T) {
 			w.last = time.Now().Add(-sseKeepAliveAfter)
 			w.injectKeepAlive()
 			_, _ = io.WriteString(w, event[split:])
-			if got := rec.Body.String(); got != event {
-				t.Fatalf("split %d of %q: got %q", split, event, got)
+			want := event
+			// The final CR already terminated the event, even if LF follows.
+			if eol == "\r\n" && split == len(event)-1 {
+				want = event[:split] + sseKeepAliveComment + event[split:]
 			}
-			// A trailing CR may still be the first half of CRLF.
-			if eol == "\r" {
-				continue
+			if got := rec.Body.String(); got != want {
+				t.Fatalf("split %d of %q: got %q, want %q", split, event, got, want)
 			}
 			w.last = time.Now().Add(-sseKeepAliveAfter)
 			w.injectKeepAlive()
-			if got := rec.Body.String(); got != event+sseKeepAliveComment {
+			if got := rec.Body.String(); got != want+sseKeepAliveComment {
 				t.Fatalf("missing heartbeat after complete event: %q", got)
 			}
 		}
