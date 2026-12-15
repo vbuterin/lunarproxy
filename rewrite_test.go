@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -95,5 +99,42 @@ func TestCanonicalHarnessPromptProfiles(t *testing.T) {
 				t.Fatalf("profile = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSemanticRetryUsesOnlyAcceptedForm(t *testing.T) {
+	var calls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []struct{ Content string } }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		var answer string
+		switch calls.Add(1) {
+		case 1:
+			answer = `{"language":"unknown","points":["discarded"],"terms":["discarded"]}`
+		case 2:
+			answer = `{"language":"English","kind":"request","points":["accepted"]}`
+		case 3:
+			var got semanticForm
+			if err := json.Unmarshal([]byte(req.Messages[1].Content), &got); err != nil {
+				t.Error(err)
+				return
+			}
+			if len(got.Terms) != 0 || len(got.Points) != 1 || got.Points[0] != "accepted" {
+				t.Errorf("generation received fields from the rejected attempt: %+v", got)
+			}
+			answer = "accepted"
+		default:
+			t.Error("unexpected extra model call")
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": answer}}}})
+	}))
+	defer model.Close()
+	rp := &rewriterProxy{endpoint: model.URL, client: model.Client()}
+	out, err := rp.semanticRewrite(context.Background(), "fixture", "", "fixture")
+	if err != nil || out != "accepted" || calls.Load() != 3 {
+		t.Fatalf("out=%q err=%v calls=%d", out, err, calls.Load())
 	}
 }
