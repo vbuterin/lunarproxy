@@ -56,3 +56,31 @@ func TestTransientStartupFailure(t *testing.T) {
 		t.Fatal("nil error was transient")
 	}
 }
+
+func TestWaitInferenceReadyRequiresHealthyResponse(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("X-ZKAPI-Ready", "true")
+	}))
+	defer srv.Close()
+	child := &supervisedChild{doneCh: make(chan struct{})}
+	if err := waitInferenceReady(child, strings.TrimPrefix(srv.URL, "http://")); err != nil {
+		t.Fatal(err)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Errorf("reported ready after %d health probes, want 2", got)
+	}
+}
+
+func TestWaitInferenceReadyAcceptsMissingLegacyRoute(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	child := &supervisedChild{doneCh: make(chan struct{})}
+	if err := waitInferenceReady(child, strings.TrimPrefix(srv.URL, "http://")); err != nil {
+		t.Fatal(err)
+	}
+}

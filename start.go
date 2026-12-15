@@ -566,7 +566,11 @@ func waitInferenceReady(child *supervisedChild, zkAddr string) error {
 		if err == nil {
 			ready := resp.Header.Get("X-ZKAPI-Ready")
 			resp.Body.Close()
-			if ready == "" || ready == "true" {
+			// Older daemons may have no health route at all.
+			if resp.StatusCode == http.StatusNotFound && ready == "" {
+				return nil
+			}
+			if resp.StatusCode/100 == 2 && (ready == "" || ready == "true") {
 				return nil
 			}
 		}
