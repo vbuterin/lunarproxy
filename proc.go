@@ -13,7 +13,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unsafe"
 )
 
 // tcpReachable reports whether a host:port accepts a TCP connection.
@@ -357,14 +356,11 @@ func handleShutdownSignal(sig syscall.Signal) {
 }
 
 // stdinIsTTY reports whether lunarproxy's own stdin is a real terminal
-// (TCGETS succeeds), i.e. whether an interactive child flow (password
-// prompts) can work. A character device alone is not enough — /dev/null
-// would pass that check.
+// so a terminal driver can change its input flags. A character device
+// alone is insufficient because /dev/null also passes that check.
 func stdinIsTTY() bool {
-	var termios [64]byte
-	_, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(),
-		syscall.TCGETS, uintptr(unsafe.Pointer(&termios[0])), 0, 0, 0)
-	return errno == 0
+	var state syscall.Termios
+	return stdinTermios(getTermios, &state) == 0
 }
 
 // waitForPort polls a TCP address until it accepts, or the deadline passes.
