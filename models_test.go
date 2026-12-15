@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -250,5 +251,41 @@ func TestModelCacheCancelBackground(t *testing.T) {
 	case <-ctx.Done():
 	case <-time.After(time.Second):
 		t.Fatal("background refresh was not canceled")
+	}
+}
+
+func TestModelCacheSizeBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		size   int
+		status int
+		cache  bool
+	}{
+		{"at limit", modelMaxBytes, http.StatusOK, true},
+		{"over limit", modelMaxBytes + 1, http.StatusOK, false},
+		{"large error", modelMaxBytes + 2, http.StatusServiceUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := append(bytes.Repeat([]byte(" "), tc.size-2), '{', '}')
+			stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write(payload)
+			}))
+			defer stub.Close()
+			mc := &modelCache{zkURL: stub.URL, path: filepath.Join(t.TempDir(), "models.json")}
+			reply := httptest.NewRecorder()
+			mc.handler(nil).ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+			if reply.Code != tc.status || !bytes.Equal(reply.Body.Bytes(), payload) {
+				t.Errorf("received status %d, %d bytes; want %d, %d bytes", reply.Code, reply.Body.Len(), tc.status, len(payload))
+			}
+			onDisk, err := os.ReadFile(mc.path)
+			if tc.cache {
+				if err != nil || !bytes.Equal(mc.body, payload) || !bytes.Equal(onDisk, payload) {
+					t.Fatal("complete list missing from cache")
+				}
+			} else if mc.body != nil || !os.IsNotExist(err) {
+				t.Error("uncacheable response entered the cache")
+			}
+		})
 	}
 }
