@@ -249,6 +249,15 @@ Received response: [342 chars]
   CLI, Gemini CLI, and opencode have concise canonical profiles. Unknown or
   custom prompts fall back to a generic minimal assistant prompt. User,
   assistant, and tool messages are not rewritten by this step.
+- With a rewriter configured, a request is forwarded only if it has no body
+  or the rewriter has processed it. Any other request with a body (for
+  example the Responses API, legacy `/v1/completions`, a delegation task, or
+  a POST to `/v1/models`) gets HTTP 400 `rewrite_unsupported_endpoint`. A
+  `POST /v1/chat/completions` whose body is not a JSON object with a
+  non-empty `messages` array (for example a compressed body) gets HTTP 400
+  `rewrite_no_messages`. Neither is sent, because the original prompt would
+  leave unrewritten. The console reports `Rewrite refused: …`. The
+  `X-Lunarproxy-No-Rewrite: 1` control header still opts a request out.
 - The transcript and an in-memory response cache live in lunarproxy. A
   transcript cache hit (no rewriter HTTP call) is logged as
   `Rewrote (cached): …`, so `Sending to rewrite` is never followed by
