@@ -147,6 +147,18 @@ Config lives at `~/.config/lunarproxy/config.json` (mode 0600; directory
   if it is not running, lunarproxy spawns it from `--shadenet-dir`.
 - lunarproxy only adds an auth hop locally; it never downgrades a transport.
   zkAPI's rule stands: cover traffic and MCP delegation remain Tor-only.
+- In direct mode (`--zkapi-mode none`) there is no daemon between lunarproxy
+  and the remote endpoint, so lunarproxy applies the daemon's boundary
+  itself. The endpoint receives `Content-Type`, `Authorization`, a fixed
+  `Accept` and a fixed `User-Agent`, and nothing else the client sent: its
+  own `User-Agent`, `X-Stainless-*`, organization, cookie, language, tracing
+  and session headers stay behind. The `user`, `metadata`,
+  `safety_identifier` and `prompt_cache_key` body fields are removed, and
+  JSON bodies are re-encoded with sorted keys. `store` is passed through: it
+  is a retention directive, and dropping a client's `"store": false` would
+  turn retention on where the default is true. The endpoint still sees the
+  API key and the prompt, so a shared key links requests whatever the
+  transport.
 - The shadenet token is stored 0600 and redacted in `status`.
 
 ## Backing up credentials and funds
@@ -190,9 +202,21 @@ on serve), and embedded Arti's state/cache (`~/.local/state/shadenet/arti`,
   while the daemon warms up; a stale list is served rather than failing
   during daemon restarts; the cache refreshes in the background every 10
   minutes; a cold miss passes the daemon's own non-200 status and body
-  through verbatim.
+  through verbatim. A direct endpoint reached with each caller's own key
+  (no `--direct-api-key`) is not cached: the list is fetched with the
+  caller's key, like any other request.
 - `GET /healthz` → `{"lunarproxy":"ok","zkapi":"reachable|down","transport":{...}}`.
 - Optional `Authorization: Bearer <api_key>` on `/v1/*` when configured.
+- In direct mode with `--direct-api-key` and no `--api-key`, `/v1/*` refuses
+  requests from web pages: anything carrying an `Origin` header or
+  `Sec-Fetch-Site: cross-site` gets a 403, and `Host` must be `localhost` or
+  an IP address. Otherwise a page you merely visit could spend the
+  configured key with a cross-site POST, or read replies through DNS
+  rebinding. (In zkapi mode the daemon already refuses requests with an
+  `Origin`, and lunarproxy passes the header on.) Command-line tools, SDKs
+  and agent harnesses are unaffected. To serve a browser-based client or a
+  named host in that configuration, set `--api-key`: the key is then the
+  only gate.
 
 ## Request stage logging
 

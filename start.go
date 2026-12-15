@@ -233,6 +233,7 @@ func cmdStart(args []string) error {
 			transport:   transport,
 			upstreamKey: cfg.DirectAPIKey,
 			name:        "direct API endpoint",
+			direct:      true,
 		}
 	} else {
 		target, err := parseDirectAPIURL("http://" + zkAddr)
