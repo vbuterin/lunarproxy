@@ -683,6 +683,33 @@ func TestRequestLifecycleStopsKeepAliveOnPanic(t *testing.T) {
 	}
 }
 
+func TestKeepAlivePreservesSplitEvent(t *testing.T) {
+	for _, eol := range []string{"\n", "\r\n", "\r"} {
+		event := "data: first" + eol + "data: second" + eol + eol
+		for split := 1; split < len(event); split++ {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "text/event-stream")
+			w := &firstWriteWriter{ResponseWriter: rec}
+			_, _ = io.WriteString(w, event[:split])
+			w.last = time.Now().Add(-sseKeepAliveAfter)
+			w.injectKeepAlive()
+			_, _ = io.WriteString(w, event[split:])
+			if got := rec.Body.String(); got != event {
+				t.Fatalf("split %d of %q: got %q", split, event, got)
+			}
+			// A trailing CR may still be the first half of CRLF.
+			if eol == "\r" {
+				continue
+			}
+			w.last = time.Now().Add(-sseKeepAliveAfter)
+			w.injectKeepAlive()
+			if got := rec.Body.String(); got != event+sseKeepAliveComment {
+				t.Fatalf("missing heartbeat after complete event: %q", got)
+			}
+		}
+	}
+}
+
 func TestRequestLifecycleSSEKeepAlive(t *testing.T) {
 	// A silent stretch inside an SSE stream must not reach the client as
 	// silence: the watchdog injects comment lines (invisible to SSE parsers)
