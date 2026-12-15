@@ -166,7 +166,7 @@ func cmdConfig(args []string) error {
 	rewriterAPIKey := fs.String("rewriter-api-key", "", "rewriter API key; 'none' clears")
 	rewriterNotice := fs.String("rewriter-notice", "", "rewriter preview: reasoning, metadata, or off")
 	rewriterInstruction := fs.String("rewriter-instruction-file", "", "custom rewriter instruction file; 'none' clears")
-	rewriterStrategy := fs.String("rewriter-strategy", "", "rewrite strategy: simple, chain, or semantic; 'none' clears")
+	rewriterStrategy := fs.String("rewriter-strategy", "", "rewrite strategy: simple, chain, semantic, chain-style-a, chain-style-b, or chain-double; 'none' clears")
 	apiKey := fs.String("api-key", "", "require this Bearer key on lunarproxy's API; 'none' clears")
 	testnetPW := fs.String("testnet-password", "", "zkapi sepolia testnet password, set once; @file reads it from a file; 'none' clears")
 	envFile := fs.String("env-file", "", "optional env file sourced for the child daemons")
@@ -260,7 +260,9 @@ func cmdConfig(args []string) error {
 	if *zkPort != 0 {
 		cfg.ZKAPIPort = *zkPort
 	}
-	if *snToken != "" {
+	if *snToken == "none" {
+		cfg.ShadenetToken = ""
+	} else if *snToken != "" {
 		token, err := cfg.resolveToken(*snToken)
 		if err != nil {
 			return err

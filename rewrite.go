@@ -63,7 +63,7 @@ func newRewriterState(cfg *Config, log ...func(string)) (requestRewriter, error)
 	}
 	defaultStrategy := normalizeStrategy(cfg.RewriterStrategy)
 	if defaultStrategy == "" {
-		return nil, errors.New("rewriter strategy must be simple, chain, or semantic")
+		return nil, errors.New("rewriter strategy must be simple, chain, semantic, chain-style-a, chain-style-b, or chain-double")
 	}
 	forwarders := make(map[string]*rewriterProxy, 3)
 	locks := make(map[string]*sync.Mutex, 3)
