@@ -363,7 +363,7 @@ func handleShutdownSignal(sig syscall.Signal) {
 func stdinIsTTY() bool {
 	var termios [64]byte
 	_, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(),
-		syscall.TCGETS, uintptr(unsafe.Pointer(&termios[0])), 0, 0, 0)
+		syscall.TIOCGETA, uintptr(unsafe.Pointer(&termios[0])), 0, 0, 0)
 	return errno == 0
 }
 

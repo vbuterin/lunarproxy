@@ -30,20 +30,20 @@ func readSecret() string {
 		return readLine()
 	}
 	var old syscall.Termios
-	_, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), syscall.TCGETS,
+	_, _, errno := syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), syscall.TIOCGETA,
 		uintptr(unsafe.Pointer(&old)), 0, 0, 0)
 	if errno != 0 {
 		return readLine()
 	}
 	hidden := old
 	hidden.Lflag &^= syscall.ECHO | syscall.ECHONL
-	_, _, errno = syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), syscall.TCSETS,
+	_, _, errno = syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), syscall.TIOCSETA,
 		uintptr(unsafe.Pointer(&hidden)), 0, 0, 0)
 	if errno != 0 {
 		return readLine()
 	}
 	defer func() {
-		_, _, _ = syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), syscall.TCSETS,
+		_, _, _ = syscall.Syscall6(syscall.SYS_IOCTL, os.Stdin.Fd(), syscall.TIOCSETA,
 			uintptr(unsafe.Pointer(&old)), 0, 0, 0)
 		fmt.Println()
 	}()
