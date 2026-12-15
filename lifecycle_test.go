@@ -1000,3 +1000,15 @@ func TestResponseMeterSkipsDaemonErrorStatus(t *testing.T) {
 		t.Fatalf("upstream error = %v, %d", failed, code)
 	}
 }
+
+func TestResponseMeterWaitsPastNullFunctionCall(t *testing.T) {
+	m := &responseMeter{sink: (&meterCapture{}).sink()}
+	m.Observe([]byte("data: "+`{"choices":[{"delta":{"role":"assistant","content":null,"function_call":null}}]}`+"\n\n"), true)
+	if m.started {
+		t.Error("null function call started the response counter")
+	}
+	m.Observe([]byte("data: "+`{"choices":[{"delta":{"function_call":{"name":"go","arguments":"λ"}}}]}`+"\n\n"), true)
+	if !m.started || m.chars != 3 {
+		t.Errorf("actual function call: started=%t, chars=%d", m.started, m.chars)
+	}
+}
