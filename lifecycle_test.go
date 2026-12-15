@@ -878,6 +878,23 @@ func TestRequestLifecycleRewritesAndEmitsPrelude(t *testing.T) {
 	}
 }
 
+func TestStreamGuardFramesMultilineError(t *testing.T) {
+	dst := httptest.NewRecorder()
+	g := newStreamGuard(dst)
+	g.WriteHeader(http.StatusServiceUnavailable)
+	g.Write([]byte("{\r\n  \"error\": {\n    \"message\": \"try\\nagain\"\n  }\n}"))
+	g.writeError(dst)
+	event, rest, ok := nextSSEEvent(dst.Body.Bytes())
+	var reply struct{ Error struct{ Message string } }
+	if !ok || json.Unmarshal([]byte(sseEventData(event)), &reply) != nil || reply.Error.Message != "try\nagain" {
+		t.Fatalf("error event did not preserve the message: %q", event)
+	}
+	event, rest, ok = nextSSEEvent(rest)
+	if !ok || sseEventData(event) != "[DONE]" || len(rest) != 0 {
+		t.Fatalf("missing terminal DONE or trailing bytes: %q, %q", event, rest)
+	}
+}
+
 func TestRequestLifecycleAnnotatesNonStreaming(t *testing.T) {
 	rewriterSrv := newFakeRewriterServer(t, []string{"Provide information about dogs."})
 	defer rewriterSrv.Close()
