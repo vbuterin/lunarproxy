@@ -40,6 +40,7 @@ type Config struct {
 	RewriterInstruction string `json:"rewriter_instruction,omitempty"`
 	RewriterStrategy    string `json:"rewriter_strategy,omitempty"` // simple, chain, or semantic
 
+	AgentGuard      bool   `json:"agent_guard,omitempty"`
 	APIKey          string `json:"api_key,omitempty"`          // optional auth for lunarproxy's own API
 	TestnetPassword string `json:"testnet_password,omitempty"` // zkapi sepolia testnet password, passed to the daemon via env
 	EnvFile         string `json:"env_file,omitempty"`
@@ -167,6 +168,17 @@ func cmdConfig(args []string) error {
 	rewriterNotice := fs.String("rewriter-notice", "", "rewriter preview: reasoning, metadata, or off")
 	rewriterInstruction := fs.String("rewriter-instruction-file", "", "custom rewriter instruction file; 'none' clears")
 	rewriterStrategy := fs.String("rewriter-strategy", "", "rewrite strategy: simple, chain, or semantic; 'none' clears")
+	fs.Func("agent-guard", "reject likely home paths and email addresses in API requests (strict or off)", func(mode string) error {
+		switch mode {
+		case "strict":
+			cfg.AgentGuard = true
+		case "off":
+			cfg.AgentGuard = false
+		default:
+			return errors.New("expected strict or off")
+		}
+		return nil
+	})
 	apiKey := fs.String("api-key", "", "require this Bearer key on lunarproxy's API; 'none' clears")
 	testnetPW := fs.String("testnet-password", "", "zkapi sepolia testnet password, set once; @file reads it from a file; 'none' clears")
 	envFile := fs.String("env-file", "", "optional env file sourced for the child daemons")
@@ -345,6 +357,9 @@ func printStatus(cfg *Config) error {
 		}
 	} else {
 		fmt.Println("rewriter:  not configured")
+	}
+	if cfg.AgentGuard {
+		fmt.Println("agent guard: strict")
 	}
 	fmt.Printf("shadenet token: %s\n", redactToken(cfg.ShadenetToken))
 	fmt.Printf("testnet password: %s\n", redactToken(cfg.TestnetPassword))

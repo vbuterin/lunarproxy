@@ -565,18 +565,28 @@ func rewriteErrorSummary(err error) string {
 	return "rewriter call failed"
 }
 
+type lifecycleOptions struct {
+	models     *modelCache
+	agentGuard bool
+}
+
 // requestLifecycle reports the main stages of each POST under /v1: receipt
 // with a preview and the destination (rewrite or remote model), "Still
 // waiting..." ticks until the real response starts, and a live
 // "Received response: [N chars]" counter. The rewrite prelude is not the
 // response, so it never starts the counter. GETs (the cached /v1/models
 // included) are not reported here.
-func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, background ...*modelCache) http.Handler {
-	var models *modelCache
-	if len(background) > 0 {
-		models = background[0]
+func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, options ...lifecycleOptions) http.Handler {
+	var opts lifecycleOptions
+	if len(options) > 0 {
+		opts = options[0]
 	}
+	models, agentGuard := opts.models, opts.agentGuard
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if agentGuard && (r.Method != http.MethodPost && r.ContentLength != 0 || len(r.Header.Values("Content-Encoding")) != 0) {
+			guardError(w, http.StatusUnsupportedMediaType)
+			return
+		}
 		if r.Method != http.MethodPost {
 			next.ServeHTTP(w, r)
 			return
@@ -590,13 +600,17 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 		// strategy for this request, or return the rewritten request without
 		// calling the target. They are stripped before proxying.
 		hasRewriter := rw != nil && r.Header.Get("X-Lunarproxy-No-Rewrite") != "1"
+		if agentGuard && r.ContentLength > maxTeeBody {
+			guardError(w, http.StatusRequestEntityTooLarge)
+			return
+		}
 		if !hasRewriter && r.ContentLength > maxTeeBody {
 			next.ServeHTTP(w, r)
 			return
 		}
 		var body []byte
 		var err error
-		if hasRewriter {
+		if hasRewriter || agentGuard {
 			body, err = io.ReadAll(io.LimitReader(r.Body, maxTeeBody+1))
 			if err == nil && len(body) > maxTeeBody {
 				err = errRewriteTooLarge
@@ -605,6 +619,9 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 			body, err = io.ReadAll(r.Body)
 		}
 		_ = r.Body.Close()
+		if agentGuard && !guardBody(w, body, err) {
+			return
+		}
 		if err != nil {
 			if hasRewriter {
 				sink.Line("Rewrite failed: request body could not be read")
@@ -620,8 +637,10 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 			destination = "rewrite"
 		}
 		preview := "[" + strconv.Itoa(len(body)) + " bytes]"
-		if text := extractPromptPreview(body); text != "" {
-			preview = previewOf(text)
+		if !agentGuard {
+			if text := extractPromptPreview(body); text != "" {
+				preview = previewOf(text)
+			}
 		}
 		sink.Line(fmt.Sprintf("Request received: %q. Sending to %s", preview, destination))
 
@@ -636,6 +655,9 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 			if rerr != nil {
 				sink.Line("Rewrite failed: " + rewriteErrorSummary(rerr))
 				writeRewriteError(w, rerr)
+				return
+			}
+			if agentGuard && !guardBody(w, rewritten, nil) {
 				return
 			}
 			body = rewritten
