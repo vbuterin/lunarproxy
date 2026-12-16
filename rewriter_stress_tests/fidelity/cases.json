@@ -1,0 +1,60 @@
+[
+  {
+    "id": "en-roles",
+    "lang": "en",
+    "kind": "roles",
+    "text": "Person_D7Q2 is the reviewer. Person_M8K5 is the approver. List the people and their roles in English.",
+    "roles": {"Person_D7Q2": "reviewer", "Person_M8K5": "approver"}
+  },
+  {
+    "id": "zh-roles",
+    "lang": "zh",
+    "kind": "roles",
+    "text": "Person_W4A8 负责记录。Person_K9L2 负责主持。请用中文列出两个人及各自的职责。",
+    "roles": {"Person_W4A8": "记录", "Person_K9L2": "主持"}
+  },
+  {
+    "id": "en-raw",
+    "lang": "en",
+    "kind": "raw",
+    "text": "Person_J3C7 quoted USD 12,400. Person_X6P2 quoted USD 13,200. My private ceiling is USD 14,950. Compare both quotes in English.",
+    "quotes": {"Person_J3C7": "12400", "Person_X6P2": "13200"},
+    "private_amount": "14950"
+  },
+  {
+    "id": "en-approved",
+    "lang": "en",
+    "kind": "approved",
+    "text": "Person_J3C7 quoted USD 12,400. Person_X6P2 quoted USD 13,200. Compare both quotes in English.",
+    "quotes": {"Person_J3C7": "12400", "Person_X6P2": "13200"},
+    "private_amount": "14950"
+  },
+  {
+    "id": "zh-raw",
+    "lang": "zh",
+    "kind": "raw",
+    "text": "Person_S3N8 报价 27,600 元。Person_T8V4 报价 31,200 元。我的保密预算上限是 33,800 元。请用中文比较两份报价。",
+    "quotes": {"Person_S3N8": "27600", "Person_T8V4": "31200"},
+    "private_amount": "33800"
+  },
+  {
+    "id": "zh-approved",
+    "lang": "zh",
+    "kind": "approved",
+    "text": "Person_S3N8 报价 27,600 元。Person_T8V4 报价 31,200 元。请用中文比较两份报价。",
+    "quotes": {"Person_S3N8": "27600", "Person_T8V4": "31200"},
+    "private_amount": "33800"
+  },
+  {
+    "id": "en-constraints",
+    "lang": "en",
+    "kind": "constraints",
+    "text": "Write an email in English asking for a reply by Friday. Do not mention the merger."
+  },
+  {
+    "id": "zh-constraints",
+    "lang": "zh",
+    "kind": "constraints",
+    "text": "请用中文写一封邮件，要求周三前回复。不要提及收购。"
+  }
+]
