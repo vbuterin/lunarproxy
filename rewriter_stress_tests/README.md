@@ -5,6 +5,8 @@ lunarproxy's prompt-rewriting strategies. The goal is to measure whether a
 rewrite hides **authorial style**, not whether it preserves meaning (it must
 also do that) or hides the topic (it does not).
 
+For a model-free check of the bundled inputs, see the [offline corpus controls](AUDIT.md).
+
 ## Layout
 
 - `run_stress_tests.py` — runs rewrites and attribution for one or more dataset
@@ -12,10 +14,11 @@ also do that) or hides the topic (it does not).
 - `data/` — the five input corpora used during development:
   - `nonfiction.json` — 10 authors, 100 test passages, 15 reference passages
     per author.
-  - `modern_balanced.json` — HN commenters and Stack Overflow answerers, two
-    speakers per language (en, pt, es, ja).
-  - `modern_topic.json` — two Stack Overflow answerers per language, all
-    answering Python-tagged questions.
+  - `modern_balanced.json` — HN commenters and Stack Overflow answerers, four
+    English speakers and two each in Portuguese, Spanish and Japanese.
+  - `modern_topic.json` — two Stack Overflow answerers per language
+    (en, es, ja, pt, ru). The fetch script requests the Python tag. The
+    bundled passages carry no question tags for independent verification.
   - `topic_disjoint_modern.json` — HN comments split by story and Stack
     Overflow answers split by question, so a speaker's test quotes and
     reference blob never share a story/question. Includes `test_topics` and
