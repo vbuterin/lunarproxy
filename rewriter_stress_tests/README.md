@@ -68,6 +68,45 @@ ten passages. The attacker sees all blobs and assigns each rewritten quote to
 one pseudonym. This tests style matching rather than famous-name recall. The
 `original` strategy is the no-rewrite control.
 
+## Rewrite coverage and paired comparisons
+
+When a rewrite fails, the benchmark fills that slot with the source passage.
+That keeps the attribution task intact but can mix original and rewritten
+passages. The runner keeps the historical scores and writes a separate
+`rewrite-coverage.json`. The report contains counts and batch IDs only.
+
+- `rewrite_coverage` counts successful changed and unchanged passages over all
+  test passages. `fallback` counts errors filled with source text.
+  The `original` control has no rewrite rate.
+- `fallback_batch_fraction` counts batches containing at least one such error
+  over the selected batches. The batch limit affects this fraction and
+  attribution, while passage counts cover the entire corpus.
+- `clean` scores batches with valid attribution and no fallback or unknown
+  passage. One fallback excludes the entire batch because the attacker sees
+  all quotes together. `paired` uses the intersection of clean batch IDs
+  across every selected strategy. Each score includes its quote denominator.
+  Empty comparisons have null accuracy. Rewrite-only runs omit both scores.
+
+The scorer checks the per-strategy files against `rewrites.json`. Missing,
+duplicate or conflicting records count as unknown and make the corresponding
+coverage rate null. New Go and Python attribution rows include a digest of
+the dataset and strategy file. The scorer uses the last valid matching
+attempt per batch. Older or mismatched checkpoints keep their historical
+scores but cannot enter clean comparisons. Use a fresh output directory
+for each model or configuration. The digest checks files, not model identity.
+
+To score an existing run offline, including direct Go output, specify the
+dataset beside the rewrite files and the strategies to compare. Omit
+`--attribution` for coverage only. Direct Go attribution uses at most ten
+batches.
+
+```sh
+python3 scripts/rewrite_coverage.py /path/to/dataset.json \
+  --strategies original,simple,chain --batch-limit 10 \
+  --attribution /path/to/attribution.json
+python3 -m unittest discover -s scripts -p 'test_rewrite_coverage.py'
+```
+
 ## Results
 
 All local-attacker runs below used Qwen4 `current` with thinking disabled so

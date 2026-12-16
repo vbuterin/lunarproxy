@@ -4,7 +4,7 @@
 Each dataset uses the schema produced by the fetch_*.py scripts:
 {"authors": [{"name", "language", "test": [...], "reference": [...]}, ...]}.
 Results are written to OUT/<dataset-stem>/ with per-strategy rewrite files,
-attribution.json, and attribution.summary.json.
+attribution.json, attribution.summary.json, and rewrite-coverage.json.
 """
 import argparse
 import os
@@ -43,7 +43,7 @@ def main():
         if not dataset.exists():
             parser.error(f"dataset not found: {dataset}")
         name = dataset.stem
-        work = args.out / name
+        work = (args.out / name).resolve()
         work.mkdir(parents=True, exist_ok=True)
         local_dataset = work / "dataset.json"
         shutil.copy2(dataset, local_dataset)
@@ -62,13 +62,19 @@ def main():
         else:
             env["LUNARPROXY_REWRITER_NO_THINKING"] = "1"
         result = subprocess.run(
-            [args.go, "test", "-run", "TestStyleBenchmark", "-v", "-timeout", "58m", "./..."],
+            [args.go, "test", "-count=1", "-run", "TestStyleBenchmark", "-v", "-timeout", "58m", "./..."],
             cwd=ROOT,
             env=env,
         )
         if result.returncode != 0:
             raise SystemExit(f"rewrite benchmark failed for {dataset}")
+        coverage = [
+            sys.executable, str(ROOT / "scripts" / "rewrite_coverage.py"), str(local_dataset),
+            "--strategies", args.strategies, "--batch-limit", str(args.batch_limit),
+            "--output", str(work / "rewrite-coverage.json"),
+        ]
         if args.skip_attribution:
+            subprocess.run(coverage, check=True)
             continue
         print(f"\n=== {name}: attribution ===", flush=True)
         env = os.environ.copy()
@@ -90,6 +96,7 @@ def main():
         )
         if result.returncode != 0:
             raise SystemExit(f"attribution failed for {dataset}")
+        subprocess.run([*coverage, "--attribution", str(work / "attribution.json")], check=True)
         summary = work / "attribution.summary.json"
         if summary.exists():
             print(f"--- {name} summary ---")

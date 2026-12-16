@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,12 +42,13 @@ type attributionJob struct {
 }
 
 type attributionResult struct {
-	Strategy string   `json:"strategy"`
-	Batch    int      `json:"batch"`
-	Truth    []string `json:"truth"`
-	Answers  []string `json:"answers"`
-	Correct  int      `json:"correct"`
-	Error    string   `json:"error,omitempty"`
+	InputSHA256 string   `json:"input_sha256"`
+	Strategy    string   `json:"strategy"`
+	Batch       int      `json:"batch"`
+	Truth       []string `json:"truth"`
+	Answers     []string `json:"answers"`
+	Correct     int      `json:"correct"`
+	Error       string   `json:"error,omitempty"`
 }
 
 // TestStyleBenchmark is an opt-in integration benchmark. It rewrites a
@@ -95,6 +97,22 @@ func TestStyleBenchmark(t *testing.T) {
 			rewrites[strategy][author.Name] = make([]string, len(author.Test))
 		}
 	}
+	inputHashes := make(map[string]string)
+	writeStrategy := func(strategy string) {
+		data, err := json.MarshalIndent(rewrites[strategy], "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outDir, "rewrites-"+strategy+".json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Bind attribution to the same files as scripts/rewrite_coverage.py.
+		h := sha256.New()
+		h.Write(raw)
+		h.Write([]byte{0})
+		h.Write(data)
+		inputHashes[strategy] = fmt.Sprintf("%x", h.Sum(nil))
+	}
 	var records []rewriteRecord
 	var recordsMu sync.Mutex
 	for _, strategy := range strategies {
@@ -105,8 +123,7 @@ func TestStyleBenchmark(t *testing.T) {
 					records = append(records, rewriteRecord{Strategy: strategy, Author: author.Name, Index: i, Original: text, Rewritten: text})
 				}
 			}
-			perStrategy, _ := json.MarshalIndent(rewrites[strategy], "", "  ")
-			_ = os.WriteFile(filepath.Join(outDir, "rewrites-"+strategy+".json"), perStrategy, 0o600)
+			writeStrategy(strategy)
 			fmt.Printf("rewrote %s\n", strategy)
 			continue
 		}
@@ -168,11 +185,12 @@ func TestStyleBenchmark(t *testing.T) {
 		wg.Wait()
 		state.Close()
 		fmt.Printf("rewrote %s\n", strategy)
-		perStrategy, _ := json.MarshalIndent(rewrites[strategy], "", "  ")
-		_ = os.WriteFile(filepath.Join(outDir, "rewrites-"+strategy+".json"), perStrategy, 0o600)
+		writeStrategy(strategy)
 	}
 	recordsRaw, _ := json.MarshalIndent(records, "", "  ")
-	_ = os.WriteFile(filepath.Join(outDir, "rewrites.json"), recordsRaw, 0o600)
+	if err := os.WriteFile(filepath.Join(outDir, "rewrites.json"), recordsRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	if os.Getenv("STYLE_BENCH_SKIP_ATTRIBUTION") == "1" {
 		fmt.Println("skipping attribution (STYLE_BENCH_SKIP_ATTRIBUTION=1)")
@@ -268,7 +286,7 @@ QUOTES:
 					primaryFailures.Add(1)
 					answers, err = attributeBatch(fallbackURL, fallbackModel, job.Prompt, false)
 				}
-				result := attributionResult{Strategy: job.Strategy, Batch: job.Batch, Truth: job.Truth, Answers: answers}
+				result := attributionResult{InputSHA256: inputHashes[job.Strategy], Strategy: job.Strategy, Batch: job.Batch, Truth: job.Truth, Answers: answers}
 				if err != nil {
 					result.Error = err.Error()
 				} else if len(answers) == len(job.Truth) {
@@ -303,7 +321,9 @@ QUOTES:
 	}
 	fmt.Printf("primary attribution failures (fell back): %d\n", primaryFailures.Load())
 	resultsRaw, _ := json.MarshalIndent(results, "", "  ")
-	_ = os.WriteFile(filepath.Join(outDir, "attribution.json"), resultsRaw, 0o600)
+	if err := os.WriteFile(filepath.Join(outDir, "attribution.json"), resultsRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func extractUserText(body []byte) string {

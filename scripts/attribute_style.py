@@ -13,6 +13,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from rewrite_coverage import input_hash
+
 DATA = Path(sys.argv[1] if len(sys.argv) > 1 else '/tmp/stylebench/dataset-pilot.json')
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else '/tmp/stylebench/attribution-retry.json')
 ENDPOINT = os.environ.get('ATTRIBUTION_URL', 'http://127.0.0.1:8012/v1/chat/completions')
@@ -65,7 +67,8 @@ def call(prompt, attempts=4):
 
 
 def main():
-    dataset = json.loads(DATA.read_text())
+    source = DATA.read_bytes()
+    dataset = json.loads(source)
     authors = [a['name'] for a in dataset['authors']]
     fake_by_author = {name: FAKE_NAMES[i % len(FAKE_NAMES)] for i, name in enumerate(authors)}
     fake_names = [fake_by_author[name] for name in authors]
@@ -91,7 +94,9 @@ def main():
         path = DATA.parent / f'rewrites-{strategy}.json'
         if not path.exists():
             continue
-        rewrites = json.loads(path.read_text())
+        raw = path.read_bytes()
+        rewrites = json.loads(raw)
+        fingerprint = input_hash(source, raw)
         for batch in range(batch_count):
             if (strategy, batch) in done:
                 continue
@@ -120,6 +125,7 @@ QUOTES:
                 correct = sum(a == t for a, t in zip(answers, truth))
             row = {
                 'strategy': strategy,
+                'input_sha256': fingerprint,
                 'batch': batch,
                 'truth': truth,
                 'answers': answers,
