@@ -97,7 +97,7 @@ it from a file; `none` clears) · `--shadenet-token-file` · `--shadenet-dir`
 proxy and for `deposit` to `init` a fresh identity) · `--shadenet-bin` ·
 `--zkapi-bin` · `--zkapi-config-dir` · `--zkapi-port` (default 8791) ·
 `--rewriter-url` / `--rewriter-model` (local rewriter LLM) ·
-`--rewriter-api-key` · `--rewriter-notice reasoning|metadata|off` ·
+`--agent-guard strict|off` · `--rewriter-api-key` · `--rewriter-notice reasoning|metadata|off` ·
 `--rewriter-instruction-file` · `--rewriter-strategy simple|chain|semantic|chain-style-a|chain-style-b|chain-double` ·
 `--api-key`
 (optional Bearer key for lunarproxy's API; `none` clears) ·
@@ -194,9 +194,39 @@ on serve), and embedded Arti's state/cache (`~/.local/state/shadenet/arti`,
 - `GET /healthz` → `{"lunarproxy":"ok","zkapi":"reachable|down","transport":{...}}`.
 - Optional `Authorization: Bearer <api_key>` on `/v1/*` when configured.
 
+## Optional agent guard
+
+Run `lunarproxy config --agent-guard strict` and restart lunarproxy to enable
+this local check. The saved setting is `"agent_guard": true`. Check with
+`lunarproxy status`. Use `--agent-guard off` and restart to restore the
+default behavior.
+
+The guard scans every decoded JSON string (including keys) in each
+`POST /v1/*` before the prompt preview or rewriter, and checks the entire
+rewritten request again before forwarding. This covers earlier turns,
+assistant tool calls and nested tool results in the submitted history, even
+with `X-Lunarproxy-No-Rewrite: 1`. The guard never edits tool output. For
+example, a stack trace containing `/Users/example/project/app.py` blocks
+the entire request. Use project-relative paths in your tools and remove
+the offending entry from history before retrying.
+
+- A likely home path (`/Users/name`, `/home/name`, `C:\Users\name`) or common
+  ASCII email address returns HTTP 403 with error type `lunarproxy_agent_guard`.
+  A legitimate example or sandbox home can match too. This includes paths
+  in system messages that the rewriter would otherwise have discarded.
+- Use UTF-8 JSON object bodies of at most 8 MiB. Invalid or unreadable
+  bodies (400), oversized bodies (413), Content-Encoding headers and
+  non-POST request bodies (415) are rejected. Guard errors omit matched text.
+  Local request stage lines report byte counts and rewrite previews are
+  suppressed. Client-facing rewrite notices follow the normal settings.
+- This is a best-effort check for accidental disclosure. It does not inspect
+  headers, URLs, encoded file contents or model responses. It cannot detect
+  every identifier, obfuscated or split values, or infer identity from
+  combinations of facts. No history is accumulated by the guard.
+
 ## Request stage logging
 
-Every `POST /v1/*` prints its main stages to stdout, even in default
+By default, every `POST /v1/*` prints its main stages to stdout, even in default
 (non-verbose) mode:
 
 ```

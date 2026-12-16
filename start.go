@@ -246,6 +246,7 @@ func cmdStart(args []string) error {
 		mc = &modelCache{zkURL: "http://" + zkAddr, path: modelsCachePath(), upstreamName: "zkapi daemon"}
 		backend = apiBackend{target: target, name: "zkapi daemon", healthAddr: zkAddr}
 	}
+	backend.agentGuard = cfg.AgentGuard
 	mc.loadPersisted()
 	// Do not prefetch the model catalog here. On ShadeNet a cold catalog
 	// fetch can hold a session stream for minutes and starve the first chat;

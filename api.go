@@ -27,6 +27,7 @@ type apiBackend struct {
 	upstreamKey string
 	name        string
 	healthAddr  string
+	agentGuard  bool
 }
 
 func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, rewriter requestRewriter) (func(), error) {
@@ -53,7 +54,12 @@ func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, 
 	// the daemon's own list fetch runs through the transport tunnel and can
 	// take tens of seconds — too slow, and too fragile, to sit in front of a
 	// client's first call. Everything else under /v1 is proxied.
-	mux.Handle("/v1/models", withAuth(mc.handler(rp), apiKey))
+	lifecycle := requestLifecycle(rp, rewriter, stdoutSink(), lifecycleOptions{models: mc, agentGuard: backend.agentGuard})
+	var fallback http.Handler = rp
+	if backend.agentGuard {
+		fallback = lifecycle
+	}
+	mux.Handle("/v1/models", withAuth(mc.handler(fallback), apiKey))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		state := map[string]any{
@@ -73,7 +79,7 @@ func serveAPI(listen string, backend apiBackend, apiKey string, mc *modelCache, 
 		}
 		_ = json.NewEncoder(w).Encode(state)
 	})
-	mux.Handle("/v1/", withAuth(requestLifecycle(rp, rewriter, stdoutSink(), mc), apiKey))
+	mux.Handle("/v1/", withAuth(lifecycle, apiKey))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)

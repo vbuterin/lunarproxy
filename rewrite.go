@@ -61,6 +61,10 @@ func newRewriterState(cfg *Config, log ...func(string)) (requestRewriter, error)
 	if len(log) > 0 && log[0] != nil {
 		logf = log[0]
 	}
+	if cfg.AgentGuard {
+		// Generated previews have not yet passed the outbound check.
+		logf = func(string) {}
+	}
 	defaultStrategy := normalizeStrategy(cfg.RewriterStrategy)
 	if defaultStrategy == "" {
 		return nil, errors.New("rewriter strategy must be simple, chain, or semantic")
