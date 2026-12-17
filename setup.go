@@ -544,9 +544,7 @@ func askRewriter(cfg *Config) {
 
 func runSetupWizard(cfg *Config, path string) error {
 	fmt.Println("Welcome to lunarproxy setup.")
-	if cfg.Listen == "" {
-		cfg.Listen = "127.0.0.1:8790"
-	}
+	cfg.Listen = cfg.listenAddr()
 	askTransport(cfg)
 	askZKAPI(cfg)
 	askRewriter(cfg)

@@ -133,6 +133,16 @@ func (c *Config) shadenetBinary() (string, error) {
 	return "", errors.New("shadenet not found; save where it lives with lunarproxy config --shadenet-bin PATH (or put it on PATH)")
 }
 
+// listenAddr is lunarproxy's own API address, defaulting to 127.0.0.1:8790.
+// Config and the setup wizard save the default; status uses it for configs
+// that never went through either.
+func (c *Config) listenAddr() string {
+	if c.Listen != "" {
+		return c.Listen
+	}
+	return "127.0.0.1:8790"
+}
+
 func (c *Config) zkapiPort() int {
 	if c.ZKAPIPort != 0 {
 		return c.ZKAPIPort
@@ -281,9 +291,7 @@ func cmdConfig(args []string) error {
 			cfg.TestnetPassword = *testnetPW
 		}
 	}
-	if cfg.Listen == "" {
-		cfg.Listen = "127.0.0.1:8790"
-	}
+	cfg.Listen = cfg.listenAddr()
 	if cfg.TorAddr == "" {
 		cfg.TorAddr = "127.0.0.1:9050"
 	}
@@ -307,11 +315,16 @@ func cmdStatus(args []string) error {
 		return errors.New("status takes no arguments")
 	}
 	fmt.Printf("config: %s\n", path)
+	// Same check start uses, so status names what start would ask for
+	// instead of printing blank fields.
+	if needed, reason := configNeedsSetup(cfg, path); needed {
+		fmt.Printf("%s; run lunarproxy start in a terminal to set it up\n", reason)
+	}
 	return printStatus(cfg)
 }
 
 func printStatus(cfg *Config) error {
-	fmt.Printf("transport: %s", cfg.Transport)
+	fmt.Printf("transport: %s", orNotSet(cfg.Transport))
 	switch cfg.Transport {
 	case "tor":
 		fmt.Printf(" %s reachable=%v", cfg.TorAddr, tcpReachable(cfg.TorAddr))
@@ -320,16 +333,16 @@ func printStatus(cfg *Config) error {
 	}
 	fmt.Println()
 	if cfg.ZKAPIMode == "none" {
-		fmt.Printf("direct API: %s\n", cfg.DirectAPIURL)
+		fmt.Printf("direct API: %s\n", orNotSet(cfg.DirectAPIURL))
 	} else {
 		zkAddr := fmt.Sprintf("127.0.0.1:%d", cfg.zkapiPort())
 		mode := cfg.ZKAPIMode
 		if mode == "" {
 			mode = "zkapi"
 		}
-		fmt.Printf("zkapi:     %s reachable=%v (profile %s, %s)\n", zkAddr, tcpReachable(zkAddr), cfg.ZKAPIConfigDir, mode)
+		fmt.Printf("zkapi:     %s reachable=%v (profile %s, %s)\n", zkAddr, tcpReachable(zkAddr), orNotSet(cfg.ZKAPIConfigDir), mode)
 	}
-	fmt.Printf("lunarproxy: %s reachable=%v\n", cfg.Listen, tcpReachable(cfg.Listen))
+	fmt.Printf("lunarproxy: %s reachable=%v\n", cfg.listenAddr(), tcpReachable(cfg.listenAddr()))
 	if cfg.RewriterURL != "" {
 		notice := cfg.RewriterNotice
 		if notice == "" {
@@ -339,7 +352,7 @@ func printStatus(cfg *Config) error {
 		if strategy == "" {
 			strategy = strategyChain
 		}
-		fmt.Printf("rewriter:  %s (%s, %s, %s)\n", cfg.RewriterURL, cfg.RewriterModel, notice, strategy)
+		fmt.Printf("rewriter:  %s (%s, %s, %s)\n", cfg.RewriterURL, orNotSet(cfg.RewriterModel), notice, strategy)
 		if cfg.RewriterAPIKey != "" {
 			fmt.Println("rewriter API key: [redacted]")
 		}
@@ -349,6 +362,13 @@ func printStatus(cfg *Config) error {
 	fmt.Printf("shadenet token: %s\n", redactToken(cfg.ShadenetToken))
 	fmt.Printf("testnet password: %s\n", redactToken(cfg.TestnetPassword))
 	return nil
+}
+
+func orNotSet(value string) string {
+	if value == "" {
+		return "(not set)"
+	}
+	return value
 }
 
 func redactToken(token string) string {
