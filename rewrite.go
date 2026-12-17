@@ -415,43 +415,71 @@ func annotateRewriteJSON(body []byte, notice *rewriter.Notice) ([]byte, error) {
 	return json.Marshal(object)
 }
 
-// captureWriter buffers a non-streaming response so the rewrite metadata can
-// be added before it reaches the client.
+const maxAnnotatedBody = 16 << 20
+
+// captureWriter buffers a reply only while it can still be annotated.
 type captureWriter struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
+	dst       http.ResponseWriter
+	header    http.Header
+	status    int
+	body      bytes.Buffer
+	streaming bool
 }
 
-func newCaptureWriter() *captureWriter {
-	return &captureWriter{header: make(http.Header), status: http.StatusOK}
+func newCaptureWriter(dst http.ResponseWriter) *captureWriter {
+	return &captureWriter{dst: dst, header: make(http.Header), status: http.StatusOK}
 }
 
-func (c *captureWriter) Header() http.Header         { return c.header }
-func (c *captureWriter) WriteHeader(code int)        { c.status = code }
-func (c *captureWriter) Write(p []byte) (int, error) { return c.body.Write(p) }
-func (c *captureWriter) Flush()                      {}
+func (c *captureWriter) Header() http.Header  { return c.header }
+func (c *captureWriter) WriteHeader(code int) { c.status = code }
+func (c *captureWriter) Write(p []byte) (int, error) {
+	if !c.streaming {
+		if len(p) <= maxAnnotatedBody-c.body.Len() {
+			return c.body.Write(p)
+		}
+		// No annotation is possible past the limit. Send the prefix once
+		// and let the response meter keep ownership of its bytes.
+		c.streaming = true
+		if err := c.send(c.body.Bytes()); err != nil {
+			return 0, err
+		}
+		c.body = bytes.Buffer{}
+	}
+	return c.dst.Write(p)
+}
 
-func (c *captureWriter) finish(w http.ResponseWriter, notice *rewriter.Notice, mode string) {
+func (c *captureWriter) Flush() {
+	if c.streaming {
+		_ = http.NewResponseController(c.dst).Flush()
+	}
+}
+
+func (c *captureWriter) finish(notice *rewriter.Notice, mode string) {
+	if c.streaming {
+		return
+	}
 	body := c.body.Bytes()
-	header := c.header.Clone()
 	if notice != nil && mode != "off" && c.status >= 200 && c.status < 300 &&
-		strings.Contains(strings.ToLower(header.Get("Content-Type")), "application/json") && len(body) <= 16<<20 {
+		strings.Contains(strings.ToLower(c.header.Get("Content-Type")), "application/json") {
 		if annotated, err := annotateRewriteJSON(body, notice); err == nil {
 			body = annotated
-			header.Del("Content-Length")
 		}
 	}
-	for key, values := range header {
+	_ = c.send(body)
+}
+
+func (c *captureWriter) send(body []byte) error {
+	for key, values := range c.header {
 		if forwardSkipHeaders[key] {
 			continue
 		}
 		for _, value := range values {
-			w.Header().Add(key, value)
+			c.dst.Header().Add(key, value)
 		}
 	}
-	w.WriteHeader(c.status)
-	_, _ = w.Write(body)
+	c.dst.WriteHeader(c.status)
+	_, err := c.dst.Write(body)
+	return err
 }
 
 // streamGuard lets the early rewrite prelude commit a 200 response while

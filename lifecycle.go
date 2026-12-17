@@ -218,6 +218,7 @@ func contentText(raw json.RawMessage) string {
 type responseMeter struct {
 	sink    *stageSink
 	onStart func()
+	capture *captureWriter
 
 	modeSet      bool
 	sse          bool
@@ -274,7 +275,13 @@ func (m *responseMeter) Observe(p []byte, sse bool) {
 		m.modeSet, m.sse = true, sse
 	}
 	if !m.sse {
-		m.buf = append(m.buf, p...)
+		if m.capture != nil && !m.capture.streaming {
+			// The writer has already appended p. Borrow its current slice
+			// until the reply outgrows the annotation buffer.
+			m.buf = m.capture.body.Bytes()
+		} else {
+			m.buf = append(m.buf, p...)
+		}
 		if !looksLikeSSE(m.buf) {
 			m.observeJSON()
 			return
@@ -690,7 +697,8 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 		var capture *captureWriter
 		switch {
 		case rewrite && !streaming && notice != nil && mode != "off":
-			capture = newCaptureWriter()
+			capture = newCaptureWriter(w)
+			meter.capture = capture
 			lw = &firstWriteWriter{ResponseWriter: capture, meter: meter}
 		case emitPrelude:
 			guard = newStreamGuard(w)
@@ -729,7 +737,7 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 			guard.writeError(w)
 		}
 		if capture != nil {
-			capture.finish(w, notice, mode)
+			capture.finish(notice, mode)
 		}
 		if lw.isLocalError() {
 			sink.Line("No response: the zkapi daemon is unavailable")

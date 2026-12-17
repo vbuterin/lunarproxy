@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -875,6 +876,56 @@ func TestRequestLifecycleRewritesAndEmitsPrelude(t *testing.T) {
 	}
 	if got := lines.snapshot(); len(got) < 2 || !strings.HasPrefix(got[1], "Rewrote: ") {
 		t.Errorf("stage lines = %q", got)
+	}
+}
+
+func TestMeterSharesCapturedBody(t *testing.T) {
+	c := newCaptureWriter(httptest.NewRecorder())
+	m := &responseMeter{sink: lineSink(func(string) {}), capture: c}
+	w := &firstWriteWriter{ResponseWriter: c, meter: m}
+	for _, part := range []string{`{"choices":[`, `{"text":"hi"}]}`} {
+		if _, err := io.WriteString(w, part); err != nil {
+			t.Fatal(err)
+		}
+		if len(m.buf) != c.body.Len() || &m.buf[0] != &c.body.Bytes()[0] {
+			t.Fatal("meter retained a second copy of the reply")
+		}
+	}
+	m.Finish()
+	if m.chars != 2 {
+		t.Fatal(m.chars)
+	}
+}
+
+func TestRequestLifecycleLargeRewriteResponse(t *testing.T) {
+	out := httptest.NewRecorder()
+	const limit = 16 << 20
+	const header = `{"choices":[{"text":"`
+	prefix := []byte(header + strings.Repeat("x", limit-len(header)))
+	tail := []byte(`!"}]}`)
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(prefix)
+		if out.Body.Len() != 0 {
+			t.Fatal("sent a reply still eligible for annotation")
+		}
+		_, _ = w.Write(tail[:1])
+		if out.Body.Len() != limit+1 {
+			t.Error("kept buffering past the annotation limit")
+		}
+		_, _ = w.Write(tail[1:])
+	})
+	caps := &meterCapture{}
+	rw := &fakeRewriter{notice: &rewriter.Notice{Texts: []string{"test"}}}
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"x"}]}`))
+	requestLifecycle(next, rw, caps.sink()).ServeHTTP(out, req)
+	if !bytes.Equal(out.Body.Bytes(), append(prefix, tail...)) {
+		t.Error("reply changed")
+	}
+	_, done := caps.snapshot()
+	if len(done) != 1 || done[0] != fmt.Sprintf("Received response: [%d chars]", limit-len(header)+1) {
+		t.Errorf("final count %v", done)
 	}
 }
 
