@@ -97,10 +97,12 @@ func runResumable(name string, argv []string, cfg *Config, timeout time.Duration
 		fmt.Printf("\nlunarproxy: stopping %s (%v)…\n", name, sig)
 		child.signal(syscall.SIGINT)
 		// A child wedged in an interactive prompt can ignore SIGINT; force-kill
-		// the group so the flow always terminates.
+		// the group so the flow always terminates. Wait on doneCh, not Done:
+		// Done has one consumer, the loop below, and taking its value here
+		// would leave the loop waiting forever on a child that already exited.
 		go func() {
 			select {
-			case <-child.Done:
+			case <-child.doneCh:
 			case <-time.After(5 * time.Second):
 				child.signal(syscall.SIGKILL)
 			}
