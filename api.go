@@ -164,6 +164,9 @@ type modelCache struct {
 	fetchedAt time.Time
 	fetching  int32 // atomic: at most one in-flight fetch at a time
 
+	cold         *modelLoad
+	retryPending bool
+
 	cancelMu    sync.Mutex
 	cancelFetch context.CancelFunc // background refresh only
 }
@@ -184,7 +187,7 @@ func (mc *modelCache) handler(fallback http.Handler) http.Handler {
 			// real answer — a non-200 passes through verbatim (the daemon's
 			// own error body beats a rewritten one), a 200 is cached.
 			say("Models request: cache cold; fetching the list from the daemon")
-			f, err := mc.fetch(r.Context())
+			f, err := mc.loadCold(r.Context())
 			if err != nil {
 				if verbose {
 					fmt.Println("lunarproxy: /v1/models cold fetch failed:", err)
@@ -199,10 +202,6 @@ func (mc *modelCache) handler(fallback http.Handler) http.Handler {
 				return
 			}
 			body, ctype = f.body, f.ctype
-			mc.mu.Lock()
-			mc.body, mc.ctype, mc.fetchedAt = body, ctype, time.Now()
-			mc.mu.Unlock()
-			mc.persist(body)
 		} else {
 			// Every models read is a request too — report it, so a client
 			// retry that turns out to be a model-list fetch is visible.
@@ -220,6 +219,58 @@ func (mc *modelCache) handler(fallback http.Handler) http.Handler {
 		w.Header().Set("Content-Type", ctype)
 		_, _ = w.Write(body)
 	})
+}
+
+type modelLoad struct {
+	done   chan struct{}
+	result modelsFetch
+	err    error
+}
+
+// Cold reads share one result. A cancelled waiter can leave immediately.
+// If the fetching client disconnects, let a remaining reader take over.
+func (mc *modelCache) loadCold(ctx context.Context) (modelsFetch, error) {
+	for {
+		mc.mu.Lock()
+		if mc.body != nil {
+			f := modelsFetch{status: http.StatusOK, ctype: mc.ctype, body: mc.body}
+			mc.mu.Unlock()
+			return f, nil
+		}
+		if load := mc.cold; load != nil {
+			mc.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return modelsFetch{}, ctx.Err()
+			case <-load.done:
+				if load.err == context.Canceled && ctx.Err() == nil {
+					continue
+				}
+				return load.result, load.err
+			}
+		}
+		load := &modelLoad{done: make(chan struct{})}
+		mc.cold = load
+		mc.mu.Unlock()
+
+		f, err := mc.fetch(ctx)
+		success := err == nil && f.status == http.StatusOK
+		if success {
+			mc.persist(f.body)
+		}
+		mc.mu.Lock()
+		if success {
+			mc.body, mc.ctype, mc.fetchedAt = f.body, f.ctype, time.Now()
+		}
+		load.result, load.err = f, err
+		if err != nil && ctx.Err() != nil {
+			load.err = context.Canceled
+		}
+		mc.cold = nil
+		close(load.done)
+		mc.mu.Unlock()
+		return f, err
+	}
 }
 
 // cancelBackground aborts an in-flight background model-list refresh so it
@@ -243,7 +294,7 @@ func (mc *modelCache) kick() {
 		if !modelRefreshAllowed() {
 			// Try again after the current inference finishes; a stale model
 			// list is harmless, a starved chat request is not.
-			time.AfterFunc(modelColdRetry, mc.kick)
+			mc.retryLater()
 			return
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -255,7 +306,7 @@ func (mc *modelCache) kick() {
 			mc.cancelFetch = nil
 			mc.cancelMu.Unlock()
 			cancel()
-			time.AfterFunc(modelColdRetry, mc.kick)
+			mc.retryLater()
 			return
 		}
 		f, err := mc.fetch(ctx)
@@ -277,19 +328,30 @@ func (mc *modelCache) kick() {
 			mc.mu.Unlock()
 			mc.persist(f.body)
 		}
-		// Keep trying while the cache is empty or its body has outlived the
-		// TTL: the daemon (and its companion) may still be starting, and one
-		// local GET per 30s is cheaper than every client punching a
-		// not-yet-ready daemon — and cheaper than leaving a stale persisted
-		// snapshot unrefreshed. A fresh, warm cache stops the loop; the TTL
-		// kick on the next GET covers it from then on.
+		if err != nil || f.status != http.StatusOK {
+			mc.retryLater()
+		}
+	}()
+}
+
+// Many stale reads can arrive during a chat. Keep one retry and discard it
+// if an on-demand refresh has already succeeded.
+func (mc *modelCache) retryLater() {
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	if mc.retryPending {
+		return
+	}
+	mc.retryPending = true
+	time.AfterFunc(modelColdRetry, func() {
 		mc.mu.Lock()
+		mc.retryPending = false
 		stale := mc.body == nil || time.Since(mc.fetchedAt) >= modelCacheTTL
 		mc.mu.Unlock()
 		if stale {
-			time.AfterFunc(modelColdRetry, mc.kick)
+			mc.kick()
 		}
-	}()
+	})
 }
 
 // modelsFetch is one answer from the daemon: a non-200 is an answer, not an

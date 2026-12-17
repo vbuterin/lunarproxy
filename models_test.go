@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -251,4 +254,62 @@ func TestModelCacheCancelBackground(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("background refresh was not canceled")
 	}
+}
+
+type modelRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f modelRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestModelCacheConcurrentReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var hits atomic.Int32
+		release := make(chan struct{})
+		const list = `{"data":[]}`
+		mc := &modelCache{zkURL: "http://models.test", client: &http.Client{Transport: modelRoundTrip(func(*http.Request) (*http.Response, error) {
+			hits.Add(1)
+			<-release
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(list))}, nil
+		})}}
+		h := mc.handler(nil)
+		read := func() {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/models", nil))
+			if w.Code != 200 || w.Body.String() != list {
+				t.Errorf("got %d %q", w.Code, w.Body.String())
+			}
+		}
+		for range 8 {
+			go read()
+		}
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		left := make(chan error, 1)
+		go func() { _, err := mc.loadCold(ctx); left <- err }()
+		synctest.Wait()
+		cancel()
+		if err := <-left; err != context.Canceled {
+			t.Errorf("cancelled read: %v", err)
+		}
+		close(release)
+		synctest.Wait()
+		if n := hits.Swap(0); n != 1 {
+			t.Errorf("cold fetches = %d, want 1", n)
+		}
+
+		// Space out stale reads during one chat so their retries would
+		// otherwise run one after another, even after a successful refresh.
+		time.Sleep(modelCacheTTL)
+		atomic.StoreInt32(&activePosts, 1)
+		for range 3 {
+			read()
+			synctest.Wait()
+			time.Sleep(time.Second)
+		}
+		atomic.StoreInt32(&activePosts, 0)
+		time.Sleep(modelColdRetry)
+		synctest.Wait()
+		if n := hits.Load(); n != 1 {
+			t.Errorf("refreshes = %d, want 1", n)
+		}
+	})
 }
