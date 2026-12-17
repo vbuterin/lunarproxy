@@ -225,6 +225,7 @@ type responseMeter struct {
 	chars        int
 	started      bool
 	lastReported int
+	jsonPending  bool
 }
 
 func (m *responseMeter) line() string {
@@ -276,7 +277,13 @@ func (m *responseMeter) Observe(p []byte, sse bool) {
 	if !m.sse {
 		m.buf = append(m.buf, p...)
 		if !looksLikeSSE(m.buf) {
-			m.observeJSON()
+			// Count a one-write reply immediately. For split replies, wait for
+			// Finish rather than decoding every growing prefix.
+			if !m.started {
+				m.observeJSON()
+			} else {
+				m.jsonPending = true
+			}
 			return
 		}
 		m.sse = true
@@ -318,7 +325,7 @@ func (m *responseMeter) Finish() {
 		if dirty {
 			m.report()
 		}
-	} else if len(m.buf) > 0 {
+	} else if m.jsonPending {
 		m.observeJSON()
 	}
 	if m.started {
@@ -375,7 +382,7 @@ func sseEventData(raw []byte) string {
 }
 
 // observeJSON handles a non-streaming response. Most arrive in one write and
-// are counted immediately; a split body is counted once it becomes valid.
+// are counted immediately; a split body is counted at the end.
 func (m *responseMeter) observeJSON() {
 	if chars, activity := responseJSONText(m.buf); activity {
 		m.chars = chars

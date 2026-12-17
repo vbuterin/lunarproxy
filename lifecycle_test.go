@@ -1000,3 +1000,36 @@ func TestResponseMeterSkipsDaemonErrorStatus(t *testing.T) {
 		t.Fatalf("upstream error = %v, %d", failed, code)
 	}
 }
+
+func TestResponseMeterFragmentedJSON(t *testing.T) {
+	caps := &meterCapture{}
+	m := &responseMeter{sink: caps.sink()}
+	for _, b := range []byte(`{"choices":[{"message":{"content":"雪 ☀"}}]}`) {
+		m.Observe([]byte{b}, false)
+	}
+	m.Finish()
+	live, done := caps.snapshot()
+	if len(live) != 2 || live[0] != "Received response: [0 chars]" ||
+		len(done) != 1 || done[0] != "Received response: [3 chars]" {
+		t.Fatalf("live %q, done %q", live, done)
+	}
+}
+
+func BenchmarkResponseMeterJSON(b *testing.B) {
+	body := []byte(`{"choices":[{"message":{"content":"` + strings.Repeat("x", 1<<20) + `"}}]}`)
+	sink := lineSink(func(string) {})
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	for b.Loop() {
+		m := &responseMeter{sink: sink}
+		for rest := body; len(rest) > 0; {
+			n := min(len(rest), 4096)
+			m.Observe(rest[:n], false)
+			rest = rest[n:]
+		}
+		m.Finish()
+		if m.chars != 1<<20 {
+			b.Fatal(m.chars)
+		}
+	}
+}
