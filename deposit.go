@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -29,14 +30,52 @@ func cmdDeposit(args []string) error {
 	case "shadenet":
 		return depositShadenet(cfg)
 	case "all":
-		if err := depositZKAPI(cfg); err != nil {
-			return err
-		}
-		fmt.Println()
-		return depositShadenet(cfg)
+		return depositAll(cfg)
 	default:
 		return fmt.Errorf("unknown deposit target %q (zkapi, shadenet or all)", target)
 	}
+}
+
+// depositInterrupted records a Ctrl-C or SIGTERM forwarded to a deposit
+// child, so `deposit all` pauses there instead of moving on.
+var depositInterrupted atomic.Bool
+
+// depositSteps is the order `deposit all` runs the backends in.
+var depositSteps = []struct {
+	name string
+	run  func(*Config) error
+}{
+	{"zkapi", depositZKAPI},
+	{"shadenet", depositShadenet},
+}
+
+// depositAll runs every backend's flow. They are independent (each funds its
+// own address), so a failure in one, such as a backend that is not installed
+// yet, does not skip the other. An interrupt stops everything, like a single
+// flow.
+func depositAll(cfg *Config) error {
+	var results []string
+	failed := false
+	for i, step := range depositSteps {
+		if i > 0 {
+			fmt.Println()
+		}
+		err := step.run(cfg)
+		if depositInterrupted.Load() {
+			return err
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "lunarproxy: %s: %v\n", step.name, err)
+			results = append(results, step.name+" failed")
+			failed = true
+			continue
+		}
+		results = append(results, step.name+" done")
+	}
+	if failed {
+		return fmt.Errorf("deposit all: %s; fix the errors above and rerun (both flows resume)", strings.Join(results, ", "))
+	}
+	return nil
 }
 
 // errSetupNeeded wraps a child exit whose output says the profile needs the
@@ -94,6 +133,7 @@ func runResumable(name string, argv []string, cfg *Config, timeout time.Duration
 	}
 	defer child.cleanup()
 	installSignalHandler(func(sig syscall.Signal) {
+		depositInterrupted.Store(true)
 		fmt.Printf("\nlunarproxy: stopping %s (%v)…\n", name, sig)
 		child.signal(syscall.SIGINT)
 		// A child wedged in an interactive prompt can ignore SIGINT; force-kill
@@ -250,6 +290,7 @@ func runInteractive(bin string, args []string, env []string) error {
 		return err
 	}
 	installSignalHandler(func(sig syscall.Signal) {
+		depositInterrupted.Store(true)
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
 		// Same escalation as runResumable: never hang on a child that
 		// swallows SIGINT while blocked on terminal input.
