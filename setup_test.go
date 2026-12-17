@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestConfigNeedsSetup(t *testing.T) {
@@ -59,6 +62,69 @@ func TestNormalizeDirectURL(t *testing.T) {
 	}
 	if _, err := normalizeDirectURL("https://user:pass@example.com/v1"); err == nil {
 		t.Fatal("URL with credentials accepted")
+	}
+}
+
+// answerSetup feeds input to the wizard prompts in ask. A wizard that keeps
+// re-prompting on EOF would hang, so it fails after a timeout instead.
+func answerSetup(t *testing.T, input string, ask func()) {
+	t.Helper()
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	oldInput, oldStdin, oldStdout := setupInput, os.Stdin, os.Stdout
+	setupInput, os.Stdin, os.Stdout = bufio.NewReader(strings.NewReader(input)), devNull, devNull
+	defer func() { setupInput, os.Stdin, os.Stdout = oldInput, oldStdin, oldStdout }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ask()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("setup still prompting after input %q", input)
+	}
+}
+
+func TestSetupRejectedAnswerKeepsDefault(t *testing.T) {
+	cfg := &Config{}
+	answerSetup(t, "t\nN\n\n", func() { askTransport(cfg) })
+	if cfg.TorAddr != "127.0.0.1:9050" {
+		t.Fatalf("Tor address after a typo and Enter = %q", cfg.TorAddr)
+	}
+
+	cfg = &Config{TorAddr: "127.0.0.1:9150"}
+	answerSetup(t, "t\nN\n\n", func() { askTransport(cfg) })
+	if cfg.TorAddr != "127.0.0.1:9150" {
+		t.Fatalf("saved Tor address after a typo and Enter = %q", cfg.TorAddr)
+	}
+
+	exe, _ := os.Executable()
+	cfg = &Config{ShadenetAddr: "127.0.0.1:8119", ShadenetToken: "k", ShadenetDir: t.TempDir(), ShadenetBin: exe}
+	answerSetup(t, "s\nN\n\n\n\n\n", func() { askTransport(cfg) })
+	if cfg.ShadenetAddr != "127.0.0.1:8119" {
+		t.Fatalf("saved ShadeNet address after a typo and Enter = %q", cfg.ShadenetAddr)
+	}
+
+	cfg = &Config{ZKAPIConfigDir: t.TempDir(), ZKAPIBin: exe}
+	answerSetup(t, "\n/nonexistent/zkapi-clientd\n\n\n", func() { askZKAPIProfile(cfg) })
+	if cfg.ZKAPIBin != exe {
+		t.Fatalf("saved zkapi binary after a typo and Enter = %q", cfg.ZKAPIBin)
+	}
+
+	cfg = &Config{DirectAPIURL: "https://api.openai.com"}
+	answerSetup(t, "n\nhttp://example.com/v1\n\n\n", func() { askZKAPI(cfg) })
+	if cfg.DirectAPIURL != "https://api.openai.com" {
+		t.Fatalf("saved direct URL after a typo and Enter = %q", cfg.DirectAPIURL)
+	}
+
+	cfg = &Config{RewriterURL: "http://127.0.0.1:8013", RewriterModel: "m"}
+	answerSetup(t, "y\nhttp://example.com\n\n\n\n\n\n", func() { askRewriter(cfg) })
+	if cfg.RewriterURL != "http://127.0.0.1:8013" {
+		t.Fatalf("saved rewriter URL after a typo and Enter = %q", cfg.RewriterURL)
 	}
 }
 

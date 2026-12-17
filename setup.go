@@ -300,9 +300,12 @@ func askTransport(cfg *Config) {
 		switch choice {
 		case "t", "tor":
 			cfg.Transport = "tor"
+			// Keep a rejected answer out of cfg so the next prompt still offers
+			// the saved or built-in default rather than the typo.
 			for {
-				cfg.TorAddr = askLine("Tor SOCKS address", firstNonEmpty(cfg.TorAddr, "127.0.0.1:9050"))
-				if validHostPort(cfg.TorAddr) {
+				addr := askLine("Tor SOCKS address", firstNonEmpty(cfg.TorAddr, "127.0.0.1:9050"))
+				if validHostPort(addr) {
+					cfg.TorAddr = addr
 					return
 				}
 				fmt.Println("Please enter host:port, for example 127.0.0.1:9050.")
@@ -310,8 +313,9 @@ func askTransport(cfg *Config) {
 		case "s", "shadenet":
 			cfg.Transport = "shadenet"
 			for {
-				cfg.ShadenetAddr = askLine("ShadeNet proxy address", firstNonEmpty(cfg.ShadenetAddr, "127.0.0.1:8118"))
-				if !validHostPort(cfg.ShadenetAddr) {
+				if addr := askLine("ShadeNet proxy address", firstNonEmpty(cfg.ShadenetAddr, "127.0.0.1:8118")); validHostPort(addr) {
+					cfg.ShadenetAddr = addr
+				} else {
 					fmt.Println("Please enter host:port, for example 127.0.0.1:8118.")
 					continue
 				}
@@ -336,8 +340,9 @@ func askTransport(cfg *Config) {
 					fmt.Println("No config.toml there yet; run `lunarproxy deposit shadenet` after setup if this is a new identity.")
 				}
 				for {
-					cfg.ShadenetBin = askLine("ShadeNet binary", firstNonEmpty(cfg.ShadenetBin, "shadenet"))
-					if validExecutable(cfg.ShadenetBin) {
+					bin := askLine("ShadeNet binary", firstNonEmpty(cfg.ShadenetBin, "shadenet"))
+					if validExecutable(bin) {
+						cfg.ShadenetBin = bin
 						break
 					}
 					fmt.Println("Binary not found or not executable; enter a path or a name on PATH.")
@@ -385,8 +390,8 @@ func askZKAPI(cfg *Config) {
 		case "n", "none", "direct":
 			cfg.ZKAPIMode = "none"
 			for {
-				cfg.DirectAPIURL = askLine("Direct OpenAI-compatible API base URL (for example https://api.openai.com/v1)", cfg.DirectAPIURL)
-				if normalized, err := normalizeDirectURL(cfg.DirectAPIURL); err == nil {
+				endpoint := askLine("Direct OpenAI-compatible API base URL (for example https://api.openai.com/v1)", cfg.DirectAPIURL)
+				if normalized, err := normalizeDirectURL(endpoint); err == nil {
 					cfg.DirectAPIURL = normalized
 					break
 				} else {
@@ -403,8 +408,9 @@ func askZKAPI(cfg *Config) {
 func askZKAPIProfile(cfg *Config) {
 	cfg.ZKAPIConfigDir = askLine("zkapi profile directory", firstNonEmpty(cfg.ZKAPIConfigDir, defaultZKAPIDir()))
 	for {
-		cfg.ZKAPIBin = askLine("zkapi-clientd binary", firstNonEmpty(cfg.ZKAPIBin, "zkapi-clientd"))
-		if validExecutable(cfg.ZKAPIBin) {
+		bin := askLine("zkapi-clientd binary", firstNonEmpty(cfg.ZKAPIBin, "zkapi-clientd"))
+		if validExecutable(bin) {
+			cfg.ZKAPIBin = bin
 			break
 		}
 		fmt.Println("Binary not found or not executable; enter a path or a name on PATH.")
@@ -482,8 +488,9 @@ func askRewriter(cfg *Config) {
 		return
 	}
 	for {
-		cfg.RewriterURL = askLine("Rewriter base URL", firstNonEmpty(cfg.RewriterURL, "http://127.0.0.1:8012"))
-		if validHTTPURL(cfg.RewriterURL, true) {
+		base := askLine("Rewriter base URL", firstNonEmpty(cfg.RewriterURL, "http://127.0.0.1:8012"))
+		if validHTTPURL(base, true) {
+			cfg.RewriterURL = base
 			break
 		}
 		fmt.Println("Use HTTPS, or HTTP on loopback.")
