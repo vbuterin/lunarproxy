@@ -260,6 +260,44 @@ func TestRequestLifecycleLocalErrorIsNotAModelResponse(t *testing.T) {
 	}
 }
 
+// In direct mode there is no zkapi daemon; the "No response" line must name
+// the upstream the model cache was built for.
+func TestRequestLifecycleNoResponseNamesUpstream(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		want    string
+	}{
+		{"unreachable", func(w http.ResponseWriter, r *http.Request) {
+			upstreamError(w, "direct API endpoint", "dial failed")
+		}, "No response: the direct API endpoint is unavailable"},
+		{"error status", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"No cookie auth credentials found","code":401}}`)
+		}, "No response: the direct API endpoint returned HTTP 401"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := &lineCapture{}
+			mc := &modelCache{upstreamName: "direct API endpoint"}
+			srv := httptest.NewServer(requestLifecycle(tc.handler, nil, (&meterCapture{}).sinkLines(lines.say), mc))
+			defer srv.Close()
+
+			resp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json",
+				strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			got := lines.snapshot()
+			if len(got) != 2 || got[1] != tc.want {
+				t.Errorf("stage lines = %q, want second line %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestResponseMeterSkipsPreludeAndCountsAnswer(t *testing.T) {
 	caps := &meterCapture{}
 	m := &responseMeter{sink: caps.sink()}

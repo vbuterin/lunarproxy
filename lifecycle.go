@@ -576,6 +576,12 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 	if len(background) > 0 {
 		models = background[0]
 	}
+	// Name the upstream that actually failed: in direct mode there is no
+	// zkapi daemon, and the model cache already carries the right name.
+	upstream := "zkapi daemon"
+	if models != nil && models.upstreamName != "" {
+		upstream = models.upstreamName
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			next.ServeHTTP(w, r)
@@ -732,9 +738,9 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 			capture.finish(w, notice, mode)
 		}
 		if lw.isLocalError() {
-			sink.Line("No response: the zkapi daemon is unavailable")
+			sink.Line("No response: the " + upstream + " is unavailable")
 		} else if code, failed := lw.upstreamErrorStatus(); failed {
-			sink.Line(fmt.Sprintf("No response: the zkapi daemon returned HTTP %d", code))
+			sink.Line(fmt.Sprintf("No response: the %s returned HTTP %d", upstream, code))
 		}
 	})
 }
