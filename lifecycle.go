@@ -590,23 +590,33 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 		// strategy for this request, or return the rewritten request without
 		// calling the target. They are stripped before proxying.
 		hasRewriter := rw != nil && r.Header.Get("X-Lunarproxy-No-Rewrite") != "1"
-		if !hasRewriter && r.ContentLength > maxTeeBody {
+		rewriteOnly := r.Header.Get("X-Lunarproxy-Rewrite-Only") == "1"
+		strategy := r.Header.Get("X-Lunarproxy-Rewriter-Strategy")
+		r.Header.Del("X-Lunarproxy-No-Rewrite")
+		r.Header.Del("X-Lunarproxy-Rewriter-Strategy")
+		r.Header.Del("X-Lunarproxy-Rewrite-Only")
+		previewOnly := !hasRewriter && !rewriteOnly
+		if previewOnly && r.ContentLength > maxTeeBody {
 			next.ServeHTTP(w, r)
 			return
 		}
-		var body []byte
-		var err error
-		if hasRewriter {
-			body, err = io.ReadAll(io.LimitReader(r.Body, maxTeeBody+1))
-			if err == nil && len(body) > maxTeeBody {
-				err = errRewriteTooLarge
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxTeeBody+1))
+		if err == nil && len(body) > maxTeeBody {
+			if previewOnly {
+				// Replay the prefix, then stream the unread tail. The transport
+				// still owns the original body's Close.
+				r.Body = struct {
+					io.Reader
+					io.Closer
+				}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
+				next.ServeHTTP(w, r)
+				return
 			}
-		} else {
-			body, err = io.ReadAll(r.Body)
+			err = errRewriteTooLarge
 		}
 		_ = r.Body.Close()
 		if err != nil {
-			if hasRewriter {
+			if !previewOnly {
 				sink.Line("Rewrite failed: request body could not be read")
 				writeRewriteError(w, err)
 				return
@@ -629,7 +639,7 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 		var notice *rewriter.Notice
 		if rewrite {
 			ctx := r.Context()
-			if strategy := r.Header.Get("X-Lunarproxy-Rewriter-Strategy"); strategy != "" {
+			if strategy != "" {
 				ctx = withRewriterStrategy(ctx, strategy)
 			}
 			rewritten, n, rerr := rw.Rewrite(ctx, body)
@@ -643,7 +653,7 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
-		if r.Header.Get("X-Lunarproxy-Rewrite-Only") == "1" {
+		if rewriteOnly {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"rewritten": json.RawMessage(body),
@@ -651,10 +661,6 @@ func requestLifecycle(next http.Handler, rw requestRewriter, sink *stageSink, ba
 			})
 			return
 		}
-		r.Header.Del("X-Lunarproxy-No-Rewrite")
-		r.Header.Del("X-Lunarproxy-Rewriter-Strategy")
-		r.Header.Del("X-Lunarproxy-Rewrite-Only")
-
 		start := time.Now()
 		firstResp := make(chan struct{})
 		done := make(chan struct{})

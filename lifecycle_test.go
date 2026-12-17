@@ -919,6 +919,47 @@ func TestRequestLifecycleAnnotatesNonStreaming(t *testing.T) {
 	}
 }
 
+func TestRequestLifecycleUnknownLength(t *testing.T) {
+	for _, size := range []int{maxTeeBody, maxTeeBody + 1024} {
+		data := bytes.Repeat([]byte("x"), size)
+		body := bytes.NewReader(data)
+		req := httptest.NewRequest("POST", "/v1/uploads", io.NopCloser(body))
+		req.Header.Set("X-Lunarproxy-No-Rewrite", "1")
+		lines := &lineCapture{}
+		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Lunarproxy-No-Rewrite") != "" {
+				t.Error("forwarded a local header")
+			}
+			if size > maxTeeBody && (body.Len() == 0 || r.ContentLength != -1) {
+				t.Error("buffered the whole oversized upload")
+			}
+			got, err := io.ReadAll(r.Body)
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("forwarded %d of %d bytes: %v", len(got), size, err)
+			}
+		})
+		requestLifecycle(next, nil, lineSink(lines.say)).ServeHTTP(httptest.NewRecorder(), req)
+		if reported := len(lines.snapshot()) > 0; reported != (size <= maxTeeBody) {
+			t.Errorf("size %d: reported=%v", size, reported)
+		}
+	}
+}
+
+func TestOversizedRewriteStaysLocal(t *testing.T) {
+	for _, rw := range []requestRewriter{nil, &fakeRewriter{}} {
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(strings.Repeat("x", maxTeeBody+1)))
+		if rw == nil {
+			req.Header.Set("X-Lunarproxy-Rewrite-Only", "1")
+		}
+		next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("forwarded oversized rewrite") })
+		rec := httptest.NewRecorder()
+		requestLifecycle(next, rw, lineSink(func(string) {})).ServeHTTP(rec, req)
+		if rec.Code < 400 {
+			t.Fatal(rec.Code)
+		}
+	}
+}
+
 func TestRequestLifecycleSkipsNonChatRewrite(t *testing.T) {
 	fake := &fakeRewriter{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
