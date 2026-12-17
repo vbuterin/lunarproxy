@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +41,45 @@ func TestConfigNeedsSetup(t *testing.T) {
 	}
 	if mode := inferZKAPIMode(legacy); mode != "mainnet" {
 		t.Fatalf("inferred mode = %q", mode)
+	}
+
+	noToken := &Config{Transport: "shadenet", ShadenetAddr: "127.0.0.1:8118"}
+	if needed, reason := configNeedsSetup(noToken, path); !needed || reason != "ShadeNet proxy token is not set" {
+		t.Fatalf("shadenet without a token: needed=%v reason=%q", needed, reason)
+	}
+}
+
+func TestAskShadenetToken(t *testing.T) {
+	withDir := t.TempDir()
+	tokenPath := filepath.Join(withDir, "proxy-token")
+	if err := os.WriteFile(tokenPath, []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emptyDir := t.TempDir()
+	defer func(r *bufio.Reader) { setupInput = r }(setupInput)
+
+	for _, test := range []struct {
+		name      string
+		cfg       Config
+		input     string
+		ok        bool
+		token     string
+		tokenFile string
+	}{
+		{"enter uses the proxy-token in the state dir", Config{ShadenetDir: withDir}, "\n", true, "", tokenPath},
+		{"typed token wins over the file", Config{ShadenetDir: withDir}, "typed\n", true, "typed", ""},
+		{"back with a file found", Config{ShadenetDir: withDir}, "back\n", false, "", ""},
+		{"enter with nothing found goes back", Config{ShadenetDir: emptyDir}, "\n", false, "", ""},
+		{"enter keeps a saved token file", Config{ShadenetDir: emptyDir, ShadenetTokenFile: "/saved"}, "\n", true, "", "/saved"},
+		{"saved token is not replaced by the file", Config{ShadenetDir: withDir, ShadenetToken: "saved"}, "\n", true, "saved", ""},
+	} {
+		setupInput = bufio.NewReader(strings.NewReader(test.input))
+		cfg := test.cfg
+		ok := askShadenetToken(&cfg)
+		if ok != test.ok || cfg.ShadenetToken != test.token || cfg.ShadenetTokenFile != test.tokenFile {
+			t.Errorf("%s: ok=%v token=%q file=%q; want ok=%v token=%q file=%q",
+				test.name, ok, cfg.ShadenetToken, cfg.ShadenetTokenFile, test.ok, test.token, test.tokenFile)
+		}
 	}
 }
 

@@ -230,11 +230,11 @@ func configNeedsSetup(cfg *Config, path string) (bool, string) {
 			return true, "ShadeNet address is invalid"
 		}
 		if cfg.ShadenetToken == "" && cfg.ShadenetTokenFile == "" {
-			return true, "ShadeNet key is not set"
+			return true, "ShadeNet proxy token is not set"
 		}
 		if cfg.ShadenetToken == "" && cfg.ShadenetTokenFile != "" {
 			if _, err := os.Stat(cfg.ShadenetTokenFile); err != nil {
-				return true, "ShadeNet key file is not readable"
+				return true, "ShadeNet proxy token file is not readable"
 			}
 		}
 		shadenetBin := cfg.ShadenetBin
@@ -315,21 +315,8 @@ func askTransport(cfg *Config) {
 					fmt.Println("Please enter host:port, for example 127.0.0.1:8118.")
 					continue
 				}
-				if cfg.ShadenetToken != "" || cfg.ShadenetTokenFile != "" {
-					fmt.Print("ShadeNet key is saved. Press Enter to keep it, enter a new key, or type 'back': ")
-				} else {
-					fmt.Print("Enter ShadeNet key (or press Enter to choose another transport): ")
-				}
-				token := readSecret()
-				if token == "back" {
+				if !askShadenetToken(cfg) {
 					break // back to transport choice
-				}
-				if token == "" && cfg.ShadenetToken == "" && cfg.ShadenetTokenFile == "" {
-					break // back to transport choice
-				}
-				if token != "" {
-					cfg.ShadenetToken = token
-					cfg.ShadenetTokenFile = ""
 				}
 				cfg.ShadenetDir = askLine("ShadeNet state directory", firstNonEmpty(cfg.ShadenetDir, defaultShadenetDir()))
 				if _, err := os.Stat(filepath.Join(cfg.ShadenetDir, "config.toml")); err != nil {
@@ -349,6 +336,43 @@ func askTransport(cfg *Config) {
 			return
 		}
 	}
+}
+
+// askShadenetToken asks for the ShadeNet proxy token and returns false when
+// the user wants to go back to the transport choice. With no token saved, a
+// proxy-token file in the state dir (where `shadenet init` writes it) is
+// offered as the default and saved as the token file, so a token regenerated
+// by shadenet is picked up without running setup again.
+func askShadenetToken(cfg *Config) bool {
+	saved := cfg.ShadenetToken != "" || cfg.ShadenetTokenFile != ""
+	found := ""
+	if !saved {
+		path := filepath.Join(firstNonEmpty(cfg.ShadenetDir, defaultShadenetDir()), "proxy-token")
+		if _, err := os.Stat(path); err == nil {
+			found = path
+		}
+	}
+	switch {
+	case saved:
+		fmt.Print("ShadeNet proxy token is saved. Press Enter to keep it, enter a new token, or type 'back': ")
+	case found != "":
+		fmt.Printf("Found a ShadeNet proxy token at %s. Press Enter to use it, enter a different token, or type 'back': ", found)
+	default:
+		fmt.Print("Enter ShadeNet proxy token (or press Enter to choose another transport): ")
+	}
+	token := readSecret()
+	switch {
+	case token == "back":
+		return false
+	case token != "":
+		cfg.ShadenetToken = token
+		cfg.ShadenetTokenFile = ""
+	case found != "":
+		cfg.ShadenetTokenFile = found
+	case !saved:
+		return false
+	}
+	return true
 }
 
 func defaultShadenetDir() string {
