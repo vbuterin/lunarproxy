@@ -479,6 +479,35 @@ func TestRewriterEndpoint(t *testing.T) {
 	}
 }
 
+func TestRewriterReusesLoopbackConnection(t *testing.T) {
+	peers := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peers <- r.RemoteAddr
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"English"}}]}`)
+	}))
+	defer srv.Close()
+	rp, err := newRewriterProxy(srv.URL, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rp.Close()
+	for range 2 {
+		if _, err := rp.callModel(t.Context(), "test", "", "language", "hello", 64); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if <-peers != <-peers {
+		t.Error("opened a second loopback connection")
+	}
+}
+
+func TestRemoteRewriterKeepsConnectionsSeparate(t *testing.T) {
+	client := directRewriterClient("https://model.example/v1")
+	if !client.Transport.(*http.Transport).DisableKeepAlives {
+		t.Fatal("remote rewriter enabled keep-alives")
+	}
+}
+
 func TestRewriterProxyLogsAndForwards(t *testing.T) {
 	// The stub stands in for a local model server: it serves the /v1 endpoint
 	// and answers with the rewriter's {"texts":[...]} contract.

@@ -959,7 +959,7 @@ func newRewriterProxy(rawURL string, say func(string), strategy ...string) (*rew
 	if len(strategy) > 0 && strategy[0] != "" {
 		selected = strategy[0]
 	}
-	rp := &rewriterProxy{endpoint: rewriterEndpoint(rawURL), say: say, ln: ln, client: directRewriterClient(), strategy: selected}
+	rp := &rewriterProxy{endpoint: rewriterEndpoint(rawURL), say: say, ln: ln, client: directRewriterClient(rawURL), strategy: selected}
 	go func() { _ = http.Serve(ln, rp) }()
 	return rp, nil
 }
@@ -967,7 +967,11 @@ func newRewriterProxy(rawURL string, say func(string), strategy ...string) (*rew
 // directRewriterClient is direct, cookie-free, environment-proxy-free, with
 // no redirects and bounded timeouts. It must not honour HTTP_PROXY/ALL_PROXY:
 // the rewriter is a local service and a proxy would break loopback access.
-func directRewriterClient() *http.Client {
+func directRewriterClient(rawURL string) *http.Client {
+	// Reuse a connection between local translation steps. Keep remote
+	// connections separate as before.
+	u, err := url.Parse(rawURL)
+	local := err == nil && loopbackHost(u.Hostname())
 	tr := &http.Transport{
 		Proxy:               nil,
 		DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
@@ -976,7 +980,8 @@ func directRewriterClient() *http.Client {
 		// A local rewriter model may need to load before its first token;
 		// 90s turns a cold model load into a failed chat.
 		ResponseHeaderTimeout:  5 * time.Minute,
-		DisableKeepAlives:      true,
+		DisableKeepAlives:      !local,
+		IdleConnTimeout:        30 * time.Second,
 		MaxResponseHeaderBytes: 64 << 10,
 	}
 	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -1003,7 +1008,10 @@ var forwardSkipHeaders = map[string]bool{
 func (rp *rewriterProxy) Addr() string { return rp.ln.Addr().String() }
 
 // Close stops the forwarder listener.
-func (rp *rewriterProxy) Close() { _ = rp.ln.Close() }
+func (rp *rewriterProxy) Close() {
+	_ = rp.ln.Close()
+	rp.client.CloseIdleConnections()
+}
 
 func (rp *rewriterProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
