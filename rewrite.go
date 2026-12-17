@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +35,9 @@ type rewriterState struct {
 	logf            func(string)
 	defaultStrategy string
 
-	mu          sync.Mutex
+	mu      sync.Mutex
+	pending map[[32]byte]*pendingRewrite
+
 	forwarders  map[string]*rewriterProxy
 	locks       map[string]*sync.Mutex
 	transcripts map[string]*rewriter.Transcript
@@ -209,6 +213,55 @@ func (s *rewriterState) Rewrite(ctx context.Context, body []byte) ([]byte, *rewr
 	return rewritten, &n, nil
 }
 
+type pendingRewrite struct {
+	done  chan struct{}
+	texts []string
+	err   error
+	retry bool
+}
+
+// Only the text rewrite is shared. Each caller rebuilds its own envelope,
+// including tool settings, non-text parts and notice position.
+func (s *rewriterState) rewriteFirst(ctx context.Context, strategy string, texts []string) ([]string, error) {
+	// The model, endpoint and instruction are fixed for the life of s.
+	input, _ := json.Marshal([]any{strategy, texts})
+	key := sha256.Sum256(input)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		if p := s.pending[key]; p != nil {
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-p.done:
+				if p.retry {
+					continue
+				}
+				return slices.Clone(p.texts), p.err
+			}
+		}
+		p := &pendingRewrite{done: make(chan struct{})}
+		if s.pending == nil {
+			s.pending = make(map[[32]byte]*pendingRewrite)
+		}
+		s.pending[key] = p
+		s.mu.Unlock()
+
+		out, err := s.forwarders[strategy].rewriteTexts(ctx, texts, strategy, s.cfg.Model, s.cfg.APIKey, s.cfg.EffectiveInstruction())
+		s.mu.Lock()
+		delete(s.pending, key)
+		p.texts, p.err = out, err
+		// A disconnected leader must not cancel the other callers.
+		p.retry = err != nil && ctx.Err() != nil
+		close(p.done)
+		s.mu.Unlock()
+		return slices.Clone(out), err
+	}
+}
+
 // rewriteSingle handles the common one-user-message case without the
 // transcript lock. It returns ok=false for multi-turn or non-user requests so
 // the caller can use the stateful transcript path.
@@ -292,8 +345,7 @@ func (s *rewriterState) rewriteSingle(ctx context.Context, body []byte, strategy
 			return rewritten, nil, true, err
 		}
 	}
-	rewrittenTexts, err := s.forwarders[strategy].rewriteTexts(
-		ctx, texts, strategy, s.cfg.Model, s.cfg.APIKey, s.cfg.EffectiveInstruction())
+	rewrittenTexts, err := s.rewriteFirst(ctx, strategy, texts)
 	if err != nil {
 		return nil, nil, true, err
 	}

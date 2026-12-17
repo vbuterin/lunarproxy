@@ -2,8 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+
+	"github.com/OpenAnonymity/oa-chat/oa-clientd/pkg/rewriter"
 )
 
 func TestSanitizeSystemMessages(t *testing.T) {
@@ -96,4 +104,89 @@ func TestCanonicalHarnessPromptProfiles(t *testing.T) {
 			}
 		})
 	}
+}
+
+type countingRewriter struct {
+	calls   atomic.Int32
+	release chan struct{}
+}
+
+func (s *countingRewriter) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.calls.Add(1)
+	select {
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	case <-s.release:
+	}
+	const body = `{"choices":[{"finish_reason":"stop","message":{"content":"English"}}]}`
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestOverlappingFirstTurns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stub := &countingRewriter{release: make(chan struct{})}
+		s := &rewriterState{
+			cfg:             rewriter.Config{Model: "test"},
+			defaultStrategy: strategyChain,
+			logf:            func(string) {},
+			forwarders:      map[string]*rewriterProxy{strategyChain: {endpoint: "http://model.test", client: &http.Client{Transport: stub}}},
+		}
+		run := func(ctx context.Context, text string) error {
+			body := []byte(`{"messages":[{"role":"user","content":"` + text + `"}]}`)
+			_, n, err := s.Rewrite(ctx, body)
+			if err == nil && (n == nil || len(n.Texts) != 1 || n.Texts[0] != "English") {
+				t.Errorf("unexpected notice: %v", n)
+			}
+			return err
+		}
+		check := func(text string) {
+			if err := run(t.Context(), text); err != nil {
+				t.Error(err)
+			}
+		}
+		for range 8 {
+			go check("hi")
+		}
+		synctest.Wait()
+		if n := stub.calls.Load(); n != 1 {
+			t.Errorf("identical first turns started %d calls", n)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		left := make(chan error, 1)
+		go func() { left <- run(ctx, "hi") }()
+		synctest.Wait()
+		cancel()
+		if err := <-left; err == nil {
+			t.Error("ignored cancelled waiter")
+		}
+		go check("different")
+		synctest.Wait()
+		if n := stub.calls.Load(); n != 2 {
+			t.Errorf("two distinct inputs started %d calls", n)
+		}
+		close(stub.release)
+		synctest.Wait()
+		if n := stub.calls.Load(); n != 6 {
+			t.Fatalf("got %d calls, want two three-step rewrites", n)
+		}
+
+		// A later request starts fresh. If it disconnects while another
+		// caller waits, that caller can take over.
+		stub.release = make(chan struct{})
+		ctx, stop := context.WithCancel(t.Context())
+		go func() { left <- run(ctx, "hi") }()
+		synctest.Wait()
+		go check("hi")
+		synctest.Wait()
+		stop()
+		if err := <-left; err == nil {
+			t.Error("ignored leader cancellation")
+		}
+		synctest.Wait()
+		close(stub.release)
+		synctest.Wait()
+		if n := stub.calls.Load(); n != 10 {
+			t.Errorf("after takeover got %d calls, want 10", n)
+		}
+	})
 }
